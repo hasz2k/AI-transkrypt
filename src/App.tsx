@@ -6,21 +6,30 @@ import { ProgressBar } from "./components/ProgressBar";
 import { TranscriptionView } from "./components/TranscriptionView";
 import { ExportButtons } from "./components/ExportButtons";
 import { ModelDownloader } from "./components/ModelDownloader";
+import { ModelManager } from "./components/ModelManager";
 import { TesterTools } from "./components/TesterTools";
 import {
   transcribeFile,
   cancelTranscription,
   exportTxt,
+  exportSrt,
+  exportVtt,
   exportPdf,
-  checkModel,
+  listModels,
+  listAudioSources,
   startSystemCapture,
   stopSystemCapture,
+  AudioSource,
+  TranscriptSegment,
+  WhisperModelInfo,
 } from "./lib/tauri";
 import { listen } from "@tauri-apps/api/event";
 import { useLanguage } from "./LanguageContext";
 
 type Status = "idle" | "transcribing" | "done" | "error" | "cancelled";
 type ProgressPayload = { percent: number };
+
+const ACTIVE_MODEL_STORAGE_KEY = "ai-transkrypt.active-model";
 
 export default function App() {
   const { t, lang, setLang } = useLanguage();
@@ -29,20 +38,61 @@ export default function App() {
   const [status, setStatus] = useState<Status>("idle");
   const [progress, setProgress] = useState(0);
   const [text, setText] = useState("");
+  const [segments, setSegments] = useState<TranscriptSegment[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [language, setLanguage] = useState<string>("pl");
+  const [language, setLanguage] = useState<string>(() => (lang === "pl" ? "pl" : ""));
   const [isRecording, setIsRecording] = useState(false);
 
+  const [audioSources, setAudioSources] = useState<AudioSource[]>([]);
+  const [selectedSourceId, setSelectedSourceId] = useState<string>("default-system");
+
+  const [models, setModels] = useState<WhisperModelInfo[]>([]);
+  const [activeModelId, setActiveModelId] = useState<string>(() => {
+    try {
+      return localStorage.getItem(ACTIVE_MODEL_STORAGE_KEY) || "small";
+    } catch {
+      return "small";
+    }
+  });
   const [modelReady, setModelReady] = useState<boolean | null>(null);
+  const [showModelManager, setShowModelManager] = useState(false);
 
   const currentTaskId = useRef<number>(0);
 
   const isBusy = status === "transcribing";
 
+  function selectModel(id: string) {
+    setActiveModelId(id);
+    try {
+      localStorage.setItem(ACTIVE_MODEL_STORAGE_KEY, id);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  async function refreshModels() {
+    try {
+      const list = await listModels();
+      setModels(list);
+      const installed = list.filter((m) => m.installed);
+      if (installed.length === 0) {
+        setModelReady(false);
+        return;
+      }
+      setModelReady(true);
+      if (!installed.some((m) => m.id === activeModelId)) {
+        selectModel(installed[0].id);
+      }
+    } catch {
+      setModelReady(false);
+    }
+  }
+
   useEffect(() => {
-    checkModel()
-      .then(setModelReady)
-      .catch(() => setModelReady(false));
+    refreshModels();
+    listAudioSources()
+    .then(setAudioSources)
+    .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -60,7 +110,7 @@ export default function App() {
   async function handleStartCapture() {
     try {
       setError(null);
-      await startSystemCapture();
+      await startSystemCapture(selectedSourceId);
       setIsRecording(true);
     } catch (e: any) {
       setError(e?.message ?? String(e));
@@ -79,6 +129,7 @@ export default function App() {
 
         setFile(recordedFile);
         setText("");
+        setSegments([]);
         setStatus("idle");
         setProgress(0);
         setError(null);
@@ -98,18 +149,20 @@ export default function App() {
     setStatus("transcribing");
     setProgress(0);
     setText("");
+    setSegments([]);
     setError(null);
 
     try {
       const path = (file as any).path ?? file.name;
-      const result = await transcribeFile(path, language);
+      const result = await transcribeFile(path, language, activeModelId);
 
       if (currentTaskId.current !== taskId) {
         return;
       }
 
       setProgress(100);
-      setText(result);
+      setText(result.text);
+      setSegments(result.segments);
       setStatus("done");
     } catch (e: any) {
       if (currentTaskId.current !== taskId) return;
@@ -138,6 +191,24 @@ export default function App() {
     }
   }
 
+  async function handleExportSrt() {
+    try {
+      const baseName = file?.name.replace(/\.[^.]+$/, "") || "transcription";
+      await exportSrt(segments, `${baseName}.srt`);
+    } catch (e: any) {
+      setError(e?.message ?? String(e));
+    }
+  }
+
+  async function handleExportVtt() {
+    try {
+      const baseName = file?.name.replace(/\.[^.]+$/, "") || "transcription";
+      await exportVtt(segments, `${baseName}.vtt`);
+    } catch (e: any) {
+      setError(e?.message ?? String(e));
+    }
+  }
+
   async function handleExportPdf() {
     try {
       const baseName = file?.name.replace(/\.[^.]+$/, "") || "transcription";
@@ -152,140 +223,214 @@ export default function App() {
   }
 
   if (!modelReady) {
-    return <ModelDownloader onReady={() => setModelReady(true)} />;
+    return (
+      <ModelDownloader
+      onReady={(selectedId) => {
+        selectModel(selectedId);
+        refreshModels();
+      }}
+      />
+    );
   }
+
+  const installedModels = models.filter((m) => m.installed);
 
   return (
     <div className="app">
-      <header className="app__header">
-        <div>
-          <h1 className="app__title">{t("appTitle")}</h1>
-          <div className="app__subtitle">{t("appSubtitle")}</div>
-        </div>
-        <div className="app__header-actions">
-          <TesterTools lang={lang} />
-          <select
-            className="btn"
-            value={lang}
-            onChange={(e) => setLang(e.target.value as "pl" | "en")}
-          >
-            <option value="pl">🇵🇱 PL</option>
-            <option value="en">🇬🇧 EN</option>
-          </select>
-        </div>
-      </header>
+    <header className="app__header">
+    <div>
+    <h1 className="app__title">{t("appTitle")}</h1>
+    <div className="app__subtitle">{t("appSubtitle")}</div>
+    </div>
+    <div className="app__header-actions">
+    <button
+    className="btn"
+    disabled={isBusy || isRecording}
+    onClick={() => setShowModelManager(true)}
+    >
+    {t("modelsButton")}
+    </button>
+    <TesterTools lang={lang} />
+    <select
+    className="btn"
+    value={lang}
+    onChange={(e) => setLang(e.target.value as "pl" | "en")}
+    >
+    <option value="pl">🇵🇱 PL</option>
+    <option value="en">🇬🇧 EN</option>
+    </select>
+    </div>
+    </header>
 
-      <BetaBanner />
+    <BetaBanner />
 
-      <main className="app__main">
-        <DropZone
-          file={file}
-          onFile={(f) => {
-            setFile(f);
-            setText("");
-            setStatus("idle");
-            setError(null);
-            setProgress(0);
-            currentTaskId.current++;
-          }}
-          disabled={isBusy || isRecording}
-        />
+    <main className="app__main">
+    <DropZone
+    file={file}
+    onFile={(f) => {
+      setFile(f);
+      setText("");
+      setSegments([]);
+      setStatus("idle");
+      setError(null);
+      setProgress(0);
+      currentTaskId.current++;
+    }}
+    disabled={isBusy || isRecording}
+    />
 
-        <div className="actions">
-          {!isRecording ? (
-            <button
-              className="btn"
-              disabled={isBusy}
-              onClick={handleStartCapture}
-            >
-              {lang === "pl" ? "🎙️ Nagraj dźwięk" : "🎙️ Record audio"}
-            </button>
-          ) : (
-            <button
-              className="btn btn--danger"
-              onClick={handleStopCapture}
-            >
-              {lang === "pl" ? "⏹️ Zatrzymaj nagrywanie" : "⏹️ Stop recording"}
-            </button>
-          )}
+    <div className="actions">
+    {audioSources.length > 0 && (
+      <select
+      className="btn"
+      value={selectedSourceId}
+      onChange={(e) => setSelectedSourceId(e.target.value)}
+      disabled={isBusy || isRecording}
+      >
+      {audioSources.map((src) => {
+        const label =
+        src.id === "default-system"
+        ? t("sourceDefaultSystem")
+        : src.id === "default-mic"
+        ? t("sourceDefaultMic")
+        : `${src.kind === "system" ? "🔊" : "🎤"} ${src.name}`;
+        return (
+          <option key={src.id} value={src.id}>
+          {label}
+          </option>
+        );
+      })}
+      </select>
+    )}
 
-          <select
-            className="btn"
-            value={language}
-            onChange={(e) => setLanguage(e.target.value)}
-            disabled={isBusy || isRecording}
-          >
-            <option value="pl">{t("langPolish")}</option>
-            <option value="en">{t("langEnglish")}</option>
-            <option value="">{t("langAuto")}</option>
-          </select>
+    {!isRecording ? (
+      <button
+      className="btn"
+      disabled={isBusy}
+      onClick={handleStartCapture}
+      >
+      {lang === "pl" ? "🎙 Nagraj dźwięk" : "🎙 Record audio"}
+      </button>
+    ) : (
+      <button
+      className="btn btn--danger"
+      onClick={handleStopCapture}
+      >
+      {lang === "pl" ? "⏹ Zatrzymaj nagrywanie" : "⏹ Stop recording"}
+      </button>
+    )}
 
-          {!isBusy ? (
-            <button
-              className="btn btn--primary"
-              disabled={!file || isRecording}
-              onClick={handleTranscribe}
-            >
-              {t("transcribe")}
-            </button>
-          ) : (
-            <button
-              className="btn btn--danger"
-              onClick={handleCancel}
-            >
-              {t("cancel")}
-            </button>
-          )}
+    {installedModels.length > 1 && (
+      <select
+      className="btn"
+      value={activeModelId}
+      onChange={(e) => selectModel(e.target.value)}
+      disabled={isBusy || isRecording}
+      >
+      {installedModels.map((m) => (
+        <option key={m.id} value={m.id}>
+        {m.name}
+        </option>
+      ))}
+      </select>
+    )}
 
-          {file && !isBusy && !isRecording && (
-            <button
-              className="btn btn--danger"
-              onClick={() => {
-                setFile(null);
-                setText("");
-                setStatus("idle");
-                setProgress(0);
-                setError(null);
-                currentTaskId.current++;
-              }}
-            >
-              {t("clear")}
-            </button>
-          )}
-        </div>
+    <select
+    className="btn"
+    value={language}
+    onChange={(e) => setLanguage(e.target.value)}
+    disabled={isBusy || isRecording}
+    >
+    <option value="pl">{t("langPolish")}</option>
+    <option value="en">{t("langEnglish")}</option>
+    <option value="">{t("langAuto")}</option>
+    </select>
 
-        {isBusy && (
-          <ProgressBar
-            progress={progress}
-            label={t("progressLabel")}
-          />
-        )}
+    {!isBusy ? (
+      <button
+      className="btn btn--primary"
+      disabled={!file || isRecording}
+      onClick={handleTranscribe}
+      >
+      {t("transcribe")}
+      </button>
+    ) : (
+      <button
+      className="btn btn--danger"
+      onClick={handleCancel}
+      >
+      {t("cancel")}
+      </button>
+    )}
 
-        {status === "cancelled" && (
-          <div
-            className="error"
-            style={{
-              color: "var(--text-dim)",
-              background: "transparent",
-              borderColor: "var(--border)",
-            }}
-          >
-            {t("cancelled")}
-          </div>
-        )}
+    {file && !isBusy && !isRecording && (
+      <button
+      className="btn btn--danger"
+      onClick={() => {
+        setFile(null);
+        setText("");
+        setSegments([]);
+        setStatus("idle");
+        setProgress(0);
+        setError(null);
+        currentTaskId.current++;
+      }}
+      >
+      {t("clear")}
+      </button>
+    )}
+    </div>
 
-        {error && <div className="error">⚠️ {error}</div>}
+    {isBusy && (
+      <ProgressBar
+      progress={progress}
+      label={t("progressLabel")}
+      />
+    )}
 
-        <TranscriptionView text={text} placeholder={t("transcriptionPlaceholder")} />
+    {status === "cancelled" && (
+      <div
+      className="error"
+      style={{
+        color: "var(--text-dim)",
+                                background: "transparent",
+                                borderColor: "var(--border)",
+      }}
+      >
+      {t("cancelled")}
+      </div>
+    )}
 
-        <ExportButtons
-          disabled={!text}
-          onExportTxt={handleExportTxt}
-          onExportPdf={handleExportPdf}
-          exportTxtLabel={t("exportTxt")}
-          exportPdfLabel={t("exportPdf")}
-        />
-      </main>
+    {error && <div className="error">⚠ {error}</div>}
+
+    <TranscriptionView
+    text={text}
+    segments={segments}
+    placeholder={t("transcriptionPlaceholder")}
+    timestampsLabel={t("showTimestamps")}
+    />
+
+    <ExportButtons
+    disabled={!text}
+    onExportTxt={handleExportTxt}
+    onExportSrt={handleExportSrt}
+    onExportVtt={handleExportVtt}
+    onExportPdf={handleExportPdf}
+    exportTxtLabel={t("exportTxt")}
+    exportSrtLabel={t("exportSrt")}
+    exportVttLabel={t("exportVtt")}
+    exportPdfLabel={t("exportPdf")}
+    />
+    </main>
+
+    {showModelManager && (
+      <ModelManager
+      activeModelId={activeModelId}
+      onSelectModel={(id) => selectModel(id)}
+      onModelsChanged={(updated) => setModels(updated)}
+      onClose={() => setShowModelManager(false)}
+      />
+    )}
     </div>
   );
 }

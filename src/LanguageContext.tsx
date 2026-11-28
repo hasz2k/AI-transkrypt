@@ -1,5 +1,28 @@
-import { createContext, useContext, useState, ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, ReactNode } from "react";
 import { Lang, translations } from "./i18n";
+
+const STORAGE_KEY = "ai-transkrypt.ui-lang";
+
+function detectInitialLang(): Lang {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved === "pl" || saved === "en") {
+      return saved;
+    }
+  } catch {
+    // ignore storage access errors
+  }
+
+  const candidates =
+  typeof navigator !== "undefined"
+  ? navigator.languages && navigator.languages.length > 0
+  ? navigator.languages
+  : [navigator.language]
+  : [];
+
+  const primary = (candidates[0] || "en").toLowerCase();
+  return primary.startsWith("pl") ? "pl" : "en";
+}
 
 type ContextType = {
   lang: Lang;
@@ -10,13 +33,26 @@ type ContextType = {
 const LanguageContext = createContext<ContextType | null>(null);
 
 export function LanguageProvider({ children }: { children: ReactNode }) {
-  const [lang, setLang] = useState<Lang>("pl");
+  const [lang, setLangState] = useState<Lang>(detectInitialLang);
+
+  const setLang = (next: Lang) => {
+    setLangState(next);
+    try {
+      localStorage.setItem(STORAGE_KEY, next);
+    } catch {
+      // ignore storage access errors
+    }
+  };
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
 
   const t = (key: keyof typeof translations.pl) => translations[lang][key];
 
   return (
     <LanguageContext.Provider value={{ lang, setLang, t }}>
-      {children}
+    {children}
     </LanguageContext.Provider>
   );
 }

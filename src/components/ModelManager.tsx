@@ -1,0 +1,192 @@
+import { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { deleteModel, downloadModel, listModels, WhisperModelInfo } from "../lib/tauri";
+import { useLanguage } from "../LanguageContext";
+
+type Props = {
+    activeModelId: string;
+    onSelectModel: (id: string) => void;
+    onModelsChanged: (models: WhisperModelInfo[]) => void;
+    onClose: () => void;
+};
+
+type ProgressPayload = {
+    model_id: string;
+    downloaded: number;
+    total: number;
+    percent: number;
+};
+
+export function ModelManager({
+    activeModelId,
+    onSelectModel,
+    onModelsChanged,
+    onClose,
+}: Props) {
+    const { t } = useLanguage();
+    const [models, setModels] = useState<WhisperModelInfo[]>([]);
+    const [downloadingId, setDownloadingId] = useState<string | null>(null);
+    const [progress, setProgress] = useState<number>(0);
+    const [error, setError] = useState<string | null>(null);
+
+    async function refresh() {
+        const list = await listModels();
+        setModels(list);
+        onModelsChanged(list);
+    }
+
+    useEffect(() => {
+        refresh().catch((e) => setError(String(e)));
+    }, []);
+
+    useEffect(() => {
+        let unlisten: (() => void) | undefined;
+        listen<ProgressPayload>("model-download-progress", (event) => {
+            if (event.payload.model_id === downloadingId) {
+                setProgress(event.payload.percent);
+            }
+        }).then((fn) => {
+            unlisten = fn;
+        });
+        return () => {
+            if (unlisten) unlisten();
+        };
+    }, [downloadingId]);
+
+    async function handleDownload(id: string) {
+        setDownloadingId(id);
+        setProgress(0);
+        setError(null);
+        try {
+            await downloadModel(id);
+            await refresh();
+            onSelectModel(id);
+        } catch (e: any) {
+            setError(e?.message ?? String(e));
+        } finally {
+            setDownloadingId(null);
+        }
+    }
+
+    async function handleDelete(id: string) {
+        setError(null);
+        try {
+            await deleteModel(id);
+            const updated = await listModels();
+            setModels(updated);
+            onModelsChanged(updated);
+            if (activeModelId === id) {
+                const nextInstalled = updated.find((m) => m.installed);
+                if (nextInstalled) onSelectModel(nextInstalled.id);
+            }
+        } catch (e: any) {
+            setError(e?.message ?? String(e));
+        }
+    }
+
+    const installedCount = models.filter((m) => m.installed).length;
+
+    return (
+        <div
+        style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0, 0, 0, 0.6)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1000,
+            padding: 16,
+        }}
+        >
+        <div
+        style={{
+            background: "var(--bg-card, #18181b)",
+            border: "1px solid var(--border, #27272a)",
+            borderRadius: 12,
+            padding: 24,
+            width: "100%",
+            maxWidth: 560,
+            display: "flex",
+            flexDirection: "column",
+            gap: 14,
+        }}
+        >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <h2 style={{ margin: 0, fontSize: 18 }}>{t("modelsModalTitle")}</h2>
+        <button className="btn" onClick={onClose} disabled={downloadingId !== null}>
+        {t("modelsClose")}
+        </button>
+        </div>
+
+        {error && <div className="error">⚠ {error}</div>}
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {models.map((m) => {
+            const isActive = m.installed && m.id === activeModelId;
+            const isDownloading = downloadingId === m.id;
+            return (
+                <div
+                key={m.id}
+                style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "10px 12px",
+                    borderRadius: 8,
+                    border: "1px solid var(--border, #27272a)",
+                    gap: 12,
+                }}
+                >
+                <div>
+                <div style={{ fontWeight: 600 }}>
+                {m.name}{" "}
+                <span style={{ fontSize: 12, color: "var(--text-dim)" }}>
+                ({m.installed && m.installed_size_mb ? `${m.installed_size_mb} MB` : `~${m.approx_size_mb} MB`})
+                </span>
+                </div>
+                <div style={{ fontSize: 12, color: "var(--text-dim)" }}>{m.filename}</div>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                {isDownloading ? (
+                    <span style={{ fontSize: 12 }}>{progress}%</span>
+                ) : m.installed ? (
+                    <>
+                    {isActive ? (
+                        <span style={{ fontSize: 12, color: "var(--success)", fontWeight: 600 }}>
+                        ✓ {t("modelsActive")}
+                        </span>
+                    ) : (
+                        <button className="btn" onClick={() => onSelectModel(m.id)}>
+                        {t("modelsUse")}
+                        </button>
+                    )}
+                    {installedCount > 1 && (
+                        <button
+                        className="btn btn--danger"
+                        disabled={downloadingId !== null}
+                        onClick={() => handleDelete(m.id)}
+                        >
+                        {t("modelsDelete")}
+                        </button>
+                    )}
+                    </>
+                ) : (
+                    <button
+                    className="btn btn--primary"
+                    disabled={downloadingId !== null}
+                    onClick={() => handleDownload(m.id)}
+                    >
+                    {t("modelDownload")}
+                    </button>
+                )}
+                </div>
+                </div>
+            );
+        })}
+        </div>
+        </div>
+        </div>
+    );
+}

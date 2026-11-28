@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::Command;
 use tauri::{AppHandle, Manager};
 
@@ -12,19 +13,49 @@ fn run_cmd(bin: &str, args: &[&str]) -> String {
     .unwrap_or_else(|| "brak / niedostępne".to_string())
 }
 
+fn find_bin_models(dir: &Path) -> Vec<(String, u64)> {
+    std::fs::read_dir(dir)
+    .ok()
+    .into_iter()
+    .flatten()
+    .flatten()
+    .filter_map(|entry| {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("bin") {
+            let name = path.file_name()?.to_string_lossy().to_string();
+            let size_mb = std::fs::metadata(&path).map(|m| m.len() / (1024 * 1024)).unwrap_or(0);
+            Some((name, size_mb))
+        } else {
+            None
+        }
+    })
+    .collect()
+}
+
 #[tauri::command]
 pub fn get_diagnostic_logs(app: AppHandle) -> Result<String, String> {
     let pkg = app.package_info();
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
 
-    let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown".into());
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "unknown".into());
+    let session_type = if cfg!(target_os = "macos") {
+        "Aqua (Quartz)".to_string()
+    } else {
+        std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown".into())
+    };
+
+    let desktop = if cfg!(target_os = "macos") {
+        "macOS Desktop".to_string()
+    } else {
+        std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "unknown".into())
+    };
 
     let kernel = if cfg!(target_os = "linux") {
         run_cmd("uname", &["-srm"])
     } else if cfg!(target_os = "macos") {
-        run_cmd("sw_vers", &["-productVersion"])
+        let ver = run_cmd("sw_vers", &["-productVersion"]);
+        let build = run_cmd("sw_vers", &["-buildVersion"]);
+        format!("macOS {} ({})", ver, build)
     } else {
         "Windows".to_string()
     };
@@ -39,6 +70,9 @@ pub fn get_diagnostic_logs(app: AppHandle) -> Result<String, String> {
         })
         .collect::<Vec<_>>()
         .join(" | ")
+    } else if cfg!(target_os = "macos") {
+        let chip = run_cmd("sysctl", &["-n", "machdep.cpu.brand_string"]);
+        format!("{} (Metal)", chip)
     } else {
         "n/d".to_string()
     };
@@ -49,24 +83,26 @@ pub fn get_diagnostic_logs(app: AppHandle) -> Result<String, String> {
         .find(|l| l.starts_with("Server Name:"))
         .unwrap_or("pactl niedostępny")
         .to_string()
+    } else if cfg!(target_os = "macos") {
+        "CoreAudio / ScreenCaptureKit".to_string()
     } else {
         "n/d".to_string()
     };
 
     let model_status = match app.path().app_data_dir() {
         Ok(dir) => {
-            let exists = std::fs::read_dir(&dir)
-            .ok()
-            .map(|entries| {
-                entries
-                .flatten()
-                .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("bin"))
-            })
-            .unwrap_or(false);
-            if exists {
-                "zainstalowany (.bin obecny)".to_string()
-            } else {
+            let mut found = find_bin_models(&dir.join("models"));
+            if found.is_empty() {
+                found = find_bin_models(&dir);
+            }
+            if found.is_empty() {
                 "brak pliku .bin w katalogu danych".to_string()
+            } else {
+                found
+                .into_iter()
+                .map(|(name, mb)| format!("{} ({} MB)", name, mb))
+                .collect::<Vec<_>>()
+                .join(", ")
             }
         }
         Err(e) => format!("błąd ścieżki: {e}"),
