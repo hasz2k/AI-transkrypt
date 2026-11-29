@@ -29,9 +29,10 @@ tokio = { version = "1.54.1", features = ["full"] }
 printpdf = "0.12.14"
 rubato = "0.15"
 futures-util = "0.3.34"
-reqwest = { version = "0.13.5", features = ["stream", "rustls"] }
+reqwest = { version = "0.13.5", features = ["stream", "rustls", "json"] }
 sha2 = "0.10"
 libc = "0.2.191"
+tauri-plugin-shell = "2.6.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 whisper-rs = { version = "0.16.0", features = ["vulkan"] }

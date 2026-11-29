@@ -8,6 +8,7 @@ import { ExportButtons } from "./components/ExportButtons";
 import { ModelDownloader } from "./components/ModelDownloader";
 import { ModelManager } from "./components/ModelManager";
 import { TesterTools } from "./components/TesterTools";
+import { AiSummaryPanel } from "./components/AiSummaryPanel";
 import {
   transcribeFile,
   cancelTranscription,
@@ -19,7 +20,10 @@ import {
   listAudioSources,
   startSystemCapture,
   stopSystemCapture,
+  checkLlmBackend,
+  activeLlmLabel,
   AudioSource,
+  LlmBackendStatus,
   TranscriptSegment,
   WhisperModelInfo,
 } from "./lib/tauri";
@@ -30,6 +34,7 @@ type Status = "idle" | "transcribing" | "done" | "error" | "cancelled";
 type ProgressPayload = { percent: number };
 
 const ACTIVE_MODEL_STORAGE_KEY = "ai-transkrypt.active-model";
+const ACTIVE_LLM_STORAGE_KEY = "ai-transkrypt.active-llm-model";
 
 export default function App() {
   const { t, lang, setLang } = useLanguage();
@@ -57,6 +62,15 @@ export default function App() {
   const [modelReady, setModelReady] = useState<boolean | null>(null);
   const [showModelManager, setShowModelManager] = useState(false);
 
+  const [llmBackend, setLlmBackend] = useState<LlmBackendStatus | null>(null);
+  const [activeLlmId, setActiveLlmId] = useState<string | undefined>(() => {
+    try {
+      return localStorage.getItem(ACTIVE_LLM_STORAGE_KEY) || undefined;
+    } catch {
+      return undefined;
+    }
+  });
+
   const currentTaskId = useRef<number>(0);
 
   const isBusy = status === "transcribing";
@@ -68,6 +82,30 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
+  }
+
+  async function refreshLlmBackend(llmId = activeLlmId) {
+    try {
+      setLlmBackend(await checkLlmBackend(llmId));
+    } catch {
+      setLlmBackend({
+        ollama_running: false,
+        ollama_model: null,
+        sidecar_model_ready: false,
+        sidecar_model_name: null,
+        active_backend: null,
+      });
+    }
+  }
+
+  function selectLlm(id: string) {
+    setActiveLlmId(id);
+    try {
+      localStorage.setItem(ACTIVE_LLM_STORAGE_KEY, id);
+    } catch {
+      // ignore storage errors
+    }
+    refreshLlmBackend(id);
   }
 
   async function refreshModels() {
@@ -90,6 +128,7 @@ export default function App() {
 
   useEffect(() => {
     refreshModels();
+    refreshLlmBackend();
     listAudioSources()
     .then(setAudioSources)
     .catch(() => {});
@@ -234,6 +273,9 @@ export default function App() {
   }
 
   const installedModels = models.filter((m) => m.installed);
+  const activeWhisperName =
+    installedModels.find((m) => m.id === activeModelId)?.name ?? installedModels[0]?.name ?? "—";
+  const activeLlm = activeLlmLabel(llmBackend);
 
   return (
     <div className="app">
@@ -241,6 +283,26 @@ export default function App() {
     <div>
     <h1 className="app__title">{t("appTitle")}</h1>
     <div className="app__subtitle">{t("appSubtitle")}</div>
+    <div className="model-bar">
+    <span className="model-chip" title={t("headerTranscription")}>
+    🎙 {t("headerTranscription")}: <strong>{activeWhisperName}</strong>
+    </span>
+    <span
+    className={`model-chip${activeLlm ? "" : " model-chip--off"}`}
+    title={llmBackend?.ollama_model ?? llmBackend?.sidecar_model_name ?? ""}
+    >
+    ✨ {t("headerAnalysis")}:{" "}
+    {activeLlm ? (
+      <>
+      <strong>{activeLlm.model}</strong> · {activeLlm.backend}
+      </>
+    ) : llmBackend === null ? (
+      "…"
+    ) : (
+      t("headerNoAi")
+    )}
+    </span>
+    </div>
     </div>
     <div className="app__header-actions">
     <button
@@ -421,6 +483,19 @@ export default function App() {
     exportVttLabel={t("exportVtt")}
     exportPdfLabel={t("exportPdf")}
     />
+
+    {text && status === "done" && (
+      <AiSummaryPanel
+      text={text}
+      language={language}
+      baseName={file?.name.replace(/\.[^.]+$/, "") || "transcription"}
+      disabled={isBusy || isRecording}
+      backend={llmBackend}
+      activeLlmId={activeLlmId}
+      onSelectLlm={selectLlm}
+      onRefreshBackend={() => refreshLlmBackend()}
+      />
+    )}
     </main>
 
     {showModelManager && (

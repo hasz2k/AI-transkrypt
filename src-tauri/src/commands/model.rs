@@ -9,11 +9,22 @@ use tauri::{AppHandle, Emitter, Manager};
 
 /// Plik GGML Whispera zaczyna się od GGML_FILE_MAGIC (0x67676d6c) zapisanego little-endian.
 const GGML_MAGIC_BYTES: [u8; 4] = *b"lmgg";
+/// Plik GGUF (modele LLM dla llama.cpp) zaczyna się od ASCII "GGUF".
+const GGUF_MAGIC_BYTES: [u8; 4] = *b"GGUF";
 
 const MODEL_BASE_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ModelKind {
+    Whisper,
+    Llm,
+}
+
 pub struct ModelSpec {
     pub id: &'static str,
+    pub kind: ModelKind,
+    /// Katalog `resolve/main` repozytorium na Hugging Face.
+    pub base_url: &'static str,
     pub name: &'static str,
     pub filename: &'static str,
     /// Dokładny rozmiar pliku w bajtach (metadane LFS z Hugging Face).
@@ -24,7 +35,7 @@ pub struct ModelSpec {
 
 impl ModelSpec {
     pub fn url(&self) -> String {
-        format!("{MODEL_BASE_URL}/{}", self.filename)
+        format!("{}/{}", self.base_url, self.filename)
     }
 
     pub fn approx_size_mb(&self) -> u64 {
@@ -35,6 +46,8 @@ impl ModelSpec {
 pub const AVAILABLE_MODELS: &[ModelSpec] = &[
     ModelSpec {
         id: "tiny",
+        kind: ModelKind::Whisper,
+        base_url: MODEL_BASE_URL,
         name: "Whisper Tiny",
         filename: "ggml-tiny.bin",
         size_bytes: 77_691_713,
@@ -42,6 +55,8 @@ pub const AVAILABLE_MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         id: "base",
+        kind: ModelKind::Whisper,
+        base_url: MODEL_BASE_URL,
         name: "Whisper Base",
         filename: "ggml-base.bin",
         size_bytes: 147_951_465,
@@ -49,6 +64,8 @@ pub const AVAILABLE_MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         id: "small",
+        kind: ModelKind::Whisper,
+        base_url: MODEL_BASE_URL,
         name: "Whisper Small",
         filename: "ggml-small.bin",
         size_bytes: 487_601_967,
@@ -56,6 +73,8 @@ pub const AVAILABLE_MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         id: "medium",
+        kind: ModelKind::Whisper,
+        base_url: MODEL_BASE_URL,
         name: "Whisper Medium",
         filename: "ggml-medium.bin",
         size_bytes: 1_533_763_059,
@@ -63,6 +82,8 @@ pub const AVAILABLE_MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         id: "large-v3-turbo",
+        kind: ModelKind::Whisper,
+        base_url: MODEL_BASE_URL,
         name: "Whisper Large v3 Turbo",
         filename: "ggml-large-v3-turbo.bin",
         size_bytes: 1_624_555_275,
@@ -70,11 +91,63 @@ pub const AVAILABLE_MODELS: &[ModelSpec] = &[
     },
 ];
 
+pub const AVAILABLE_LLM_MODELS: &[ModelSpec] = &[
+    ModelSpec {
+        id: "qwen2.5-3b",
+        kind: ModelKind::Llm,
+        base_url: "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main",
+        name: "Qwen 2.5 3B Instruct (Q4_K_M)",
+        filename: "qwen2.5-3b-instruct-q4_k_m.gguf",
+        size_bytes: 2_104_932_768,
+        sha256: "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d",
+    },
+    ModelSpec {
+        id: "qwen2.5-7b",
+        kind: ModelKind::Llm,
+        base_url: "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main",
+        name: "Qwen 2.5 7B Instruct (Q4_K_M)",
+        filename: "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+        size_bytes: 4_683_074_240,
+        sha256: "65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423",
+    },
+];
+
+/// Szuka tylko wśród modeli Whisper (używane przez transkrypcję).
 pub fn find_model_spec(model_id: &str) -> Option<&'static ModelSpec> {
     AVAILABLE_MODELS.iter().find(|m| m.id == model_id)
 }
 
-/// Szybka walidacja zainstalowanego modelu: dokładny rozmiar + nagłówek GGML.
+/// Szuka wśród wszystkich modeli (Whisper + LLM) — pobieranie i usuwanie.
+pub fn find_any_model_spec(model_id: &str) -> Option<&'static ModelSpec> {
+    AVAILABLE_MODELS
+        .iter()
+        .chain(AVAILABLE_LLM_MODELS.iter())
+        .find(|m| m.id == model_id)
+}
+
+/// Zainstalowany, poprawny model LLM (ścieżka + specyfikacja): najpierw
+/// preferowany, potem pierwszy poprawny z listy.
+pub fn resolve_installed_llm(
+    app: &AppHandle,
+    preferred_id: Option<&str>,
+) -> Result<(PathBuf, &'static ModelSpec)> {
+    let dir = models_dir(app)?;
+    let preferred = preferred_id
+        .and_then(|id| AVAILABLE_LLM_MODELS.iter().find(|m| m.id == id));
+    preferred
+        .into_iter()
+        .chain(AVAILABLE_LLM_MODELS.iter())
+        .map(|spec| (dir.join(spec.filename), spec))
+        .find(|(path, spec)| is_model_file_valid(path, spec))
+        .ok_or_else(|| {
+            anyhow!(
+                "Brak poprawnego modelu LLM (GGUF) w {}. Pobierz model w menedżerze modeli.",
+                dir.display()
+            )
+        })
+}
+
+/// Szybka walidacja zainstalowanego modelu: dokładny rozmiar + nagłówek GGML/GGUF.
 /// Odrzuca m.in. strony HTML zapisane jako `.bin` przez wadliwe pobieranie w v0.2.0.
 pub fn is_model_file_valid(path: &Path, spec: &ModelSpec) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
@@ -83,14 +156,21 @@ pub fn is_model_file_valid(path: &Path, spec: &ModelSpec) -> bool {
     if !meta.is_file() || meta.len() != spec.size_bytes {
         return false;
     }
-    has_ggml_magic(path)
+    has_expected_magic(path, spec.kind)
 }
 
-fn has_ggml_magic(path: &Path) -> bool {
+fn expected_magic(kind: ModelKind) -> [u8; 4] {
+    match kind {
+        ModelKind::Whisper => GGML_MAGIC_BYTES,
+        ModelKind::Llm => GGUF_MAGIC_BYTES,
+    }
+}
+
+fn has_expected_magic(path: &Path, kind: ModelKind) -> bool {
     let mut magic = [0u8; 4];
     std::fs::File::open(path)
         .and_then(|mut f| f.read_exact(&mut magic))
-        .map(|_| magic == GGML_MAGIC_BYTES)
+        .map(|_| magic == expected_magic(kind))
         .unwrap_or(false)
 }
 
@@ -122,12 +202,17 @@ pub fn models_dir(app: &AppHandle) -> Result<PathBuf> {
 
 #[tauri::command]
 pub async fn list_models(app: AppHandle) -> Result<Vec<ModelInfo>, String> {
-    list_models_inner(app).await.map_err(|e| e.to_string())
+    list_specs(&app, AVAILABLE_MODELS).map_err(|e| e.to_string())
 }
 
-async fn list_models_inner(app: AppHandle) -> Result<Vec<ModelInfo>> {
-    let dir = models_dir(&app)?;
-    let list = AVAILABLE_MODELS
+#[tauri::command]
+pub async fn list_llm_models(app: AppHandle) -> Result<Vec<ModelInfo>, String> {
+    list_specs(&app, AVAILABLE_LLM_MODELS).map_err(|e| e.to_string())
+}
+
+fn list_specs(app: &AppHandle, specs: &[ModelSpec]) -> Result<Vec<ModelInfo>> {
+    let dir = models_dir(app)?;
+    let list = specs
         .iter()
         .map(|spec| {
             let path = dir.join(spec.filename);
@@ -162,7 +247,7 @@ pub async fn download_model(app: AppHandle, model_id: Option<String>) -> Result<
 }
 
 async fn download_model_inner(app: AppHandle, model_id: &str) -> Result<String> {
-    let spec = find_model_spec(model_id)
+    let spec = find_any_model_spec(model_id)
         .ok_or_else(|| anyhow!("Nieznany identyfikator modelu: {model_id}"))?;
 
     let dir = models_dir(&app)?;
@@ -281,9 +366,13 @@ async fn download_to_part(app: &AppHandle, spec: &ModelSpec, tmp_path: &Path) ->
         ));
     }
 
-    if !has_ggml_magic(tmp_path) {
+    if !has_expected_magic(tmp_path, spec.kind) {
+        let format = match spec.kind {
+            ModelKind::Whisper => "GGML",
+            ModelKind::Llm => "GGUF",
+        };
         return Err(anyhow!(
-            "Pobrany plik {} nie jest modelem GGML",
+            "Pobrany plik {} nie jest modelem {format}",
             spec.filename
         ));
     }
@@ -299,7 +388,7 @@ pub async fn delete_model(app: AppHandle, model_id: String) -> Result<(), String
 }
 
 async fn delete_model_inner(app: AppHandle, model_id: &str) -> Result<()> {
-    let spec = find_model_spec(model_id)
+    let spec = find_any_model_spec(model_id)
         .ok_or_else(|| anyhow!("Nieznany identyfikator modelu: {model_id}"))?;
     let dir = models_dir(&app)?;
     let target = dir.join(spec.filename);
@@ -314,10 +403,15 @@ async fn delete_model_inner(app: AppHandle, model_id: &str) -> Result<()> {
 mod tests {
     use super::*;
 
+    fn all_specs() -> Vec<&'static ModelSpec> {
+        AVAILABLE_MODELS.iter().chain(AVAILABLE_LLM_MODELS.iter()).collect()
+    }
+
     #[test]
     fn model_ids_and_filenames_are_unique() {
-        for (i, a) in AVAILABLE_MODELS.iter().enumerate() {
-            for b in &AVAILABLE_MODELS[i + 1..] {
+        let all = all_specs();
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
                 assert_ne!(a.id, b.id);
                 assert_ne!(a.filename, b.filename);
             }
@@ -341,8 +435,19 @@ mod tests {
     }
 
     #[test]
+    fn llm_models_are_gguf_from_huggingface() {
+        for spec in AVAILABLE_LLM_MODELS {
+            assert_eq!(spec.kind, ModelKind::Llm);
+            assert!(spec.url().starts_with("https://huggingface.co/"));
+            assert!(spec.filename.ends_with(".gguf"));
+            assert!(find_any_model_spec(spec.id).is_some());
+            assert!(find_model_spec(spec.id).is_none(), "LLM nie może trafić do Whispera");
+        }
+    }
+
+    #[test]
     fn sha256_values_are_well_formed() {
-        for spec in AVAILABLE_MODELS {
+        for spec in all_specs() {
             assert_eq!(spec.sha256.len(), 64, "{}", spec.id);
             assert!(spec.sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         }
@@ -360,7 +465,8 @@ mod tests {
 
         let short = dir.join("short.bin");
         std::fs::write(&short, b"lmgg\0\0\0\0").unwrap();
-        assert!(has_ggml_magic(&short));
+        assert!(has_expected_magic(&short, ModelKind::Whisper));
+        assert!(!has_expected_magic(&short, ModelKind::Llm));
         assert!(!is_model_file_valid(&short, spec));
 
         assert!(!is_model_file_valid(&dir.join("missing.bin"), spec));

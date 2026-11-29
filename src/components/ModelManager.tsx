@@ -1,9 +1,18 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { deleteModel, downloadModel, listModels, WhisperModelInfo } from "../lib/tauri";
+import {
+    deleteModel,
+    downloadModel,
+    listLlmModels,
+    listModels,
+    ModelKind,
+    WhisperModelInfo,
+} from "../lib/tauri";
 import { useLanguage } from "../LanguageContext";
 
 type Props = {
+    /** "whisper" (domyślnie) lub "llm" — modele GGUF dla asystenta AI. */
+    kind?: ModelKind;
     activeModelId: string;
     onSelectModel: (id: string) => void;
     onModelsChanged: (models: WhisperModelInfo[]) => void;
@@ -18,6 +27,7 @@ type ProgressPayload = {
 };
 
 export function ModelManager({
+    kind = "whisper",
     activeModelId,
     onSelectModel,
     onModelsChanged,
@@ -29,8 +39,12 @@ export function ModelManager({
     const [progress, setProgress] = useState<number>(0);
     const [error, setError] = useState<string | null>(null);
 
+    const fetchList = kind === "llm" ? listLlmModels : listModels;
+    // Whisper musi mieć zawsze co najmniej jeden model; LLM jest opcjonalny.
+    const minInstalled = kind === "llm" ? 0 : 1;
+
     async function refresh() {
-        const list = await listModels();
+        const list = await fetchList();
         setModels(list);
         onModelsChanged(list);
     }
@@ -72,7 +86,7 @@ export function ModelManager({
         setError(null);
         try {
             await deleteModel(id);
-            const updated = await listModels();
+            const updated = await fetchList();
             setModels(updated);
             onModelsChanged(updated);
             if (activeModelId === id) {
@@ -113,7 +127,7 @@ export function ModelManager({
         }}
         >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <h2 style={{ margin: 0, fontSize: 18 }}>{t("modelsModalTitle")}</h2>
+        <h2 style={{ margin: 0, fontSize: 18 }}>{t(kind === "llm" ? "llmModelsModalTitle" : "modelsModalTitle")}</h2>
         <button className="btn" onClick={onClose} disabled={downloadingId !== null}>
         {t("modelsClose")}
         </button>
@@ -162,7 +176,7 @@ export function ModelManager({
                         {t("modelsUse")}
                         </button>
                     )}
-                    {installedCount > 1 && (
+                    {installedCount > minInstalled && (
                         <button
                         className="btn btn--danger"
                         disabled={downloadingId !== null}

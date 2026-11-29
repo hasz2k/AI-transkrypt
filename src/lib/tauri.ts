@@ -97,3 +97,82 @@ export async function stopSystemCapture(): Promise<string> {
 export async function getDiagnosticLogs(): Promise<string> {
   return invoke<string>("get_diagnostic_logs");
 }
+
+// --- Modele LLM i podsumowania AI (v0.3.0) ---
+
+export type ModelKind = "whisper" | "llm";
+
+export type SummaryMode = "summary" | "action_items" | "cleanup";
+
+export type LlmBackendStatus = {
+  ollama_running: boolean;
+  ollama_model: string | null;
+  sidecar_model_ready: boolean;
+  sidecar_model_name: string | null;
+  /** Backend, który zostanie użyty: Ollama ma pierwszeństwo przed llama.cpp. */
+  active_backend: "ollama" | "llama.cpp" | null;
+};
+
+/**
+ * Czytelna nazwa modelu z Ollamy, np.
+ * "SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M" → "Bielik 11B v3.0 (Q4_K_M)",
+ * "qwen2.5:7b" → "Qwen2.5 7B".
+ */
+export function formatOllamaModelName(raw: string): string {
+  const withoutNs = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
+  const [base, tag] = withoutNs.split(":");
+  const words = base
+    .split(/[-_]/)
+    .filter((w) => w && !/^(instruct|chat|it)$/i.test(w))
+    .map((w) => {
+      if (/^\d+(\.\d+)?[bm]$/i.test(w)) return w.toUpperCase();
+      if (/^v\d/i.test(w)) return w.toLowerCase();
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    });
+  const name = words.join(" ");
+  if (!tag || tag === "latest") return name;
+  if (/^\d+(\.\d+)?[bm]$/i.test(tag)) return `${name} ${tag.toUpperCase()}`;
+  return `${name} (${tag})`;
+}
+
+/** Nazwa modelu AI, który faktycznie zostanie użyty, albo null. */
+export function activeLlmLabel(status: LlmBackendStatus | null): { model: string; backend: string } | null {
+  if (!status || !status.active_backend) return null;
+  if (status.active_backend === "ollama") {
+    return { model: formatOllamaModelName(status.ollama_model ?? "?"), backend: "Ollama" };
+  }
+  return { model: status.sidecar_model_name ?? "GGUF", backend: "llama.cpp" };
+}
+
+export type SummaryChunkPayload = {
+  chunk: string;
+  done: boolean;
+  backend: string;
+};
+
+export type SummaryProgressPayload = {
+  phase: "chunk" | "combine";
+  step: number;
+  total: number;
+};
+
+export async function listLlmModels(): Promise<WhisperModelInfo[]> {
+  return invoke<WhisperModelInfo[]>("list_llm_models");
+}
+
+export async function checkLlmBackend(preferredLlmId?: string): Promise<LlmBackendStatus> {
+  return invoke<LlmBackendStatus>("check_llm_backend", { preferredLlmId });
+}
+
+export async function summarizeTranscript(
+  text: string,
+  mode: SummaryMode,
+  language: string,
+  preferredLlmId?: string
+): Promise<string> {
+  return invoke<string>("summarize_transcript", { text, mode, language, preferredLlmId });
+}
+
+export async function cancelSummary(): Promise<void> {
+  return invoke("cancel_summary");
+}

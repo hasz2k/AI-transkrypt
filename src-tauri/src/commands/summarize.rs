@@ -1,0 +1,754 @@
+use anyhow::{anyhow, Result};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_shell::process::{CommandChild, CommandEvent};
+use tauri_plugin_shell::ShellExt;
+
+use crate::commands::model::resolve_installed_llm;
+
+const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
+/// Maksymalny czas ładowania modelu przez llama-server.
+const SIDECAR_STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Szacunek znaków na token. Pomiar na Bieliku: ~2.4 zn./token dla polskiego
+/// tekstu — przyjmujemy 2, żeby num_ctx nigdy nie był za mały.
+const CHARS_PER_TOKEN: usize = 2;
+/// Maksymalny rozmiar jednej części transkrypcji (w szacowanych tokenach).
+const CHUNK_TOKENS: usize = 5_000;
+/// Zapas kontekstu na prompt systemowy i odpowiedź modelu.
+const OUTPUT_RESERVE_TOKENS: usize = 2_048;
+/// Górny limit num_ctx dla Ollamy (VRAM na KV cache).
+const MAX_CTX_TOKENS: usize = 16_384;
+/// Kontekst sidecara llama-server — mieści jedną część + odpowiedź.
+const SIDECAR_CTX_TOKENS: usize = 12_288;
+
+pub struct SummarizeState {
+    pub cancel_flag: Arc<AtomicBool>,
+}
+
+impl Default for SummarizeState {
+    fn default() -> Self {
+        Self {
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct SummaryChunkPayload {
+    pub chunk: String,
+    pub done: bool,
+    pub backend: String,
+}
+
+/// Postęp przetwarzania długiej transkrypcji (części + łączenie).
+#[derive(Clone, Serialize)]
+pub struct SummaryProgressPayload {
+    /// "chunk" — przetwarzanie części, "combine" — łączenie notatek.
+    pub phase: String,
+    pub step: usize,
+    pub total: usize,
+}
+
+#[derive(Clone, Serialize)]
+pub struct LlmBackendStatus {
+    pub ollama_running: bool,
+    pub ollama_model: Option<String>,
+    pub sidecar_model_ready: bool,
+    /// Nazwa lokalnego modelu GGUF (np. "Qwen 2.5 3B Instruct (Q4_K_M)").
+    pub sidecar_model_name: Option<String>,
+    /// Backend, który zostanie faktycznie użyty: "ollama", "llama.cpp" lub null.
+    pub active_backend: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OllamaTagsResponse {
+    models: Vec<OllamaTagItem>,
+}
+
+#[derive(Deserialize)]
+struct OllamaTagItem {
+    name: String,
+}
+
+pub(crate) async fn detect_ollama_model() -> Option<String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(450))
+        .build()
+        .ok()?;
+    let resp = client
+        .get(format!("{OLLAMA_BASE_URL}/api/tags"))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let tags: OllamaTagsResponse = resp.json().await.ok()?;
+    let names: Vec<String> = tags.models.into_iter().map(|m| m.name).collect();
+    pick_ollama_model(&names)
+}
+
+/// Wybiera lokalny model czatowy. Pomija modele chmurowe Ollamy (transkrypcja
+/// nie może opuścić komputera) oraz modele do kodu / embeddingów.
+fn pick_ollama_model(names: &[String]) -> Option<String> {
+    const EXCLUDED: [&str; 4] = ["cloud", "coder", "embed", "code"];
+    const PREFERRED: [&str; 6] = ["bielik", "qwen2.5", "qwen3", "gemma", "llama3", "mistral"];
+
+    let usable: Vec<&String> = names
+        .iter()
+        .filter(|n| {
+            let lower = n.to_lowercase();
+            !EXCLUDED.iter().any(|x| lower.contains(x))
+        })
+        .collect();
+
+    PREFERRED
+        .iter()
+        .find_map(|kw| usable.iter().find(|n| n.to_lowercase().contains(kw)))
+        .or_else(|| usable.first())
+        .map(|n| n.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_ollama_model;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn prefers_bielik_and_skips_coder_and_cloud() {
+        let list = names(&[
+            "qwen2.5-coder:7b",
+            "SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M",
+            "qwen2.5:7b",
+            "gemma4:cloud",
+            "gemma2:latest",
+        ]);
+        assert_eq!(
+            pick_ollama_model(&list).as_deref(),
+            Some("SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M")
+        );
+    }
+
+    #[test]
+    fn never_picks_cloud_or_coder_only() {
+        assert_eq!(pick_ollama_model(&names(&["gemma4:cloud", "qwen2.5-coder:7b"])), None);
+        assert_eq!(
+            pick_ollama_model(&names(&["qwen2.5-coder:7b", "qwen2.5:7b"])).as_deref(),
+            Some("qwen2.5:7b")
+        );
+    }
+}
+
+#[tauri::command]
+pub async fn check_llm_backend(
+    app: AppHandle,
+    preferred_llm_id: Option<String>,
+) -> Result<LlmBackendStatus, String> {
+    let ollama_model = detect_ollama_model().await;
+    let sidecar_model_name = resolve_installed_llm(&app, preferred_llm_id.as_deref())
+        .ok()
+        .map(|(_, spec)| spec.name.to_string());
+    // Ta sama kolejność co w summarize_inner: Ollama ma pierwszeństwo.
+    let active_backend = if ollama_model.is_some() {
+        Some("ollama".to_string())
+    } else if sidecar_model_name.is_some() {
+        Some("llama.cpp".to_string())
+    } else {
+        None
+    };
+    Ok(LlmBackendStatus {
+        ollama_running: ollama_model.is_some(),
+        ollama_model,
+        sidecar_model_ready: sidecar_model_name.is_some(),
+        sidecar_model_name,
+        active_backend,
+    })
+}
+
+#[tauri::command]
+pub async fn cancel_summary(state: State<'_, SummarizeState>) -> Result<(), String> {
+    state.cancel_flag.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+fn system_prompt_for_mode(mode: &str, language: &str) -> &'static str {
+    let is_pl = language != "en";
+    match (mode, is_pl) {
+        ("action_items", true) => {
+            "Jesteś precyzyjnym asystentem analizującym transkrypcje spotkań i wykładów. \
+             Wyciągnij z podanego tekstu kluczowe decyzje, wnioski, terminy oraz konkretną listę zadań do wykonania w formie czytelnych punktów Markdown. \
+             Zachowaj poprawną polską fleksję i nazwy własne. Nie wymyślaj faktów spoza transkrypcji."
+        }
+        ("action_items", false) => {
+            "You are a precise assistant analyzing meeting and lecture transcripts. \
+             Extract key decisions, takeaways, deadlines, and concrete action items as clear Markdown bullet points. \
+             Preserve proper nouns and do not invent information outside the transcript."
+        }
+        ("cleanup", true) => {
+            "Jesteś redaktorem tekstu. Popraw interpunkcję, wielkie litery, oczywiste błędy rozpoznawania mowy (np. wstawki typu [Muzyka]) oraz podziel poniższą surową transkrypcję na logiczne akapity. \
+             Zachowaj oryginalny sens, styl wypowiedzi i wszystkie fakty bez skracania treści."
+        }
+        ("cleanup", false) => {
+            "You are a text editor. Fix punctuation, capitalization, obvious speech-to-text artifacts (such as [Music]), and organize the raw transcript into logical paragraphs. \
+             Preserve the original meaning, tone, and all details without summarizing."
+        }
+        (_, true) => {
+            "Jesteś ekspertem tworzącym zwięzłe, merytoryczne streszczenia transkrypcji. \
+             Podsumuj poniższy tekst po polsku: zacznij od 2-3 zdań głównej tezy, a następnie wypisz najważniejsze zagadnienia w punktach Markdown. \
+             Dbaj o poprawną polską odmianę i nazwy własne."
+        }
+        (_, false) => {
+            "You are an expert summarizer. Summarize the following transcript concisely: start with a 2-3 sentence executive overview, followed by key points in Markdown bullets."
+        }
+    }
+}
+
+/// Katalogi z bibliotekami llama.cpp (bundle, `tauri dev`, obok binarki).
+pub(crate) fn llama_lib_dirs(app: &AppHandle) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        dirs.push(res_dir.join("resources").join("llama-libs"));
+        dirs.push(res_dir.join("llama-libs"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.join("llama-libs"));
+        }
+    }
+    dirs.push(PathBuf::from("resources/llama-libs"));
+    dirs.push(PathBuf::from("src-tauri/resources/llama-libs"));
+
+    dirs.into_iter()
+        .filter(|d| d.join("libllama-server-impl.so").exists() || d.join("libllama.dylib").exists())
+        .filter_map(|d| d.canonicalize().ok())
+        .collect()
+}
+
+/// Wolny port na loopbacku (żeby nie trafić health-checkiem w cudzy serwer).
+fn pick_free_port() -> Result<u16> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    Ok(listener.local_addr()?.port())
+}
+
+fn log_tail(log: &Mutex<String>) -> String {
+    log.lock()
+        .map(|s| {
+            let chars: Vec<char> = s.chars().collect();
+            chars[chars.len().saturating_sub(600)..].iter().collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn wait_for_sidecar_health(
+    base_url: &str,
+    cancel_flag: &AtomicBool,
+    terminated: &AtomicBool,
+    stderr_log: &Mutex<String>,
+) -> Result<()> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(500))
+        .build()?;
+    let health_url = format!("{base_url}/health");
+    let deadline = tokio::time::Instant::now() + SIDECAR_STARTUP_TIMEOUT;
+
+    while tokio::time::Instant::now() < deadline {
+        if cancel_flag.load(Ordering::SeqCst) {
+            return Err(anyhow!("Anulowano uruchamianie lokalnego silnika LLM."));
+        }
+        if terminated.load(Ordering::SeqCst) {
+            return Err(anyhow!(
+                "llama-server zakończył działanie podczas startu. Log: {}",
+                log_tail(stderr_log)
+            ));
+        }
+        // llama-server zwraca 503 w trakcie ładowania modelu, 200 gdy gotowy.
+        if let Ok(resp) = client.get(&health_url).send().await {
+            if resp.status().is_success() {
+                return Ok(());
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    Err(anyhow!(
+        "Przekroczono czas oczekiwania na sidecar llama-server. Log: {}",
+        log_tail(stderr_log)
+    ))
+}
+
+#[tauri::command]
+pub async fn summarize_transcript(
+    app: AppHandle,
+    state: State<'_, SummarizeState>,
+    text: String,
+    mode: String,
+    language: String,
+    preferred_llm_id: Option<String>,
+) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("Brak tekstu transkrypcji do przetworzenia.".to_string());
+    }
+
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let cancel_flag = state.cancel_flag.clone();
+
+    summarize_inner(app, cancel_flag, text, mode, language, preferred_llm_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn spawn_sidecar(
+    app: &AppHandle,
+    cancel_flag: &AtomicBool,
+    preferred_llm_id: Option<&str>,
+) -> Result<(CommandChild, String, String)> {
+    let (model_path, spec) = resolve_installed_llm(app, preferred_llm_id)?;
+    let model_path_str = model_path
+        .to_str()
+        .ok_or_else(|| anyhow!("Nieprawidłowa ścieżka UTF-8 do modelu LLM"))?
+        .to_string();
+    let port = pick_free_port()?;
+
+    let mut cmd = app
+        .shell()
+        .sidecar("llama-server")
+        .map_err(|e| anyhow!("Nie można zainicjować sidecara llama-server: {e}"))?
+        .args([
+            "-m",
+            &model_path_str,
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "-ngl",
+            "99",
+            "-c",
+            &SIDECAR_CTX_TOKENS.to_string(),
+        ]);
+
+    let lib_dirs = llama_lib_dirs(app);
+    if let Some(first) = lib_dirs.first() {
+        let joined = std::env::join_paths(&lib_dirs)?;
+        // ggml ładuje backendy (CPU/Vulkan) dynamicznie m.in. z katalogu roboczego,
+        // więc bez current_dir sidecar nie widzi żadnego urządzenia.
+        cmd = cmd
+            .current_dir(first)
+            .env("LD_LIBRARY_PATH", &joined)
+            .env("DYLD_LIBRARY_PATH", &joined);
+    }
+
+    let (mut rx, child) = cmd
+        .spawn()
+        .map_err(|e| anyhow!("Błąd uruchomienia llama-server: {e}"))?;
+
+    let stderr_log = Arc::new(Mutex::new(String::new()));
+    let terminated = Arc::new(AtomicBool::new(false));
+    {
+        let stderr_log = stderr_log.clone();
+        let terminated = terminated.clone();
+        tauri::async_runtime::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                match event {
+                    CommandEvent::Stderr(bytes) | CommandEvent::Stdout(bytes) => {
+                        if let Ok(mut log) = stderr_log.lock() {
+                            log.push_str(&String::from_utf8_lossy(&bytes));
+                            if log.len() > 64 * 1024 {
+                                let cut = log.len() - 32 * 1024;
+                                let cut = (cut..log.len()).find(|&i| log.is_char_boundary(i)).unwrap_or(0);
+                                log.drain(..cut);
+                            }
+                        }
+                    }
+                    CommandEvent::Terminated(_) => {
+                        terminated.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    let url = format!("http://127.0.0.1:{port}");
+    if let Err(e) = wait_for_sidecar_health(&url, cancel_flag, &terminated, &stderr_log).await {
+        let _ = child.kill();
+        return Err(e);
+    }
+
+    Ok((child, url, spec.name.to_string()))
+}
+
+/// Dokąd wysyłać żądania czatu.
+enum LlmBackend {
+    /// Natywne API Ollamy (`/api/chat`) — pozwala ustawić `num_ctx`.
+    /// Endpoint `/v1` Ollamy po cichu ucina prompt do ~2k tokenów.
+    Ollama { model: String },
+    /// Serwer zgodny z OpenAI (llama-server).
+    OpenAi { base_url: String, model: String },
+}
+
+fn estimate_tokens(text: &str) -> usize {
+    text.chars().count().div_ceil(CHARS_PER_TOKEN)
+}
+
+/// num_ctx dopasowany do promptu, zaokrąglony w górę do 1024.
+fn ctx_for(prompt_tokens: usize) -> usize {
+    let needed = prompt_tokens + OUTPUT_RESERVE_TOKENS;
+    needed.div_ceil(1024).saturating_mul(1024).clamp(4096, MAX_CTX_TOKENS)
+}
+
+/// Dzieli tekst na części ≤ `max_chars`, preferując granice zdań.
+fn split_into_chunks(text: &str, max_chars: usize) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut current_len = 0usize;
+
+    for word in text.split_whitespace() {
+        let word_len = word.chars().count();
+        if current_len > 0 && current_len + 1 + word_len > max_chars {
+            chunks.push(std::mem::take(&mut current));
+            current_len = 0;
+        }
+        if current_len > 0 {
+            current.push(' ');
+            current_len += 1;
+        }
+        current.push_str(word);
+        current_len += word_len;
+
+        // Koniec zdania w ostatnich 15% części — dobry moment na cięcie.
+        let ends_sentence = word.ends_with(['.', '!', '?', '…']);
+        if ends_sentence && current_len >= max_chars * 85 / 100 {
+            chunks.push(std::mem::take(&mut current));
+            current_len = 0;
+        }
+    }
+    if !current.trim().is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+fn chunk_prompt(mode: &str, is_pl: bool, idx: usize, total: usize) -> String {
+    match (mode, is_pl) {
+        ("action_items", true) => format!(
+            "Poniżej fragment {idx}/{total} dłuższej transkrypcji. Wypisz w punktach Markdown wszystkie decyzje, \
+             wnioski, terminy i zadania do wykonania z tego fragmentu. Nie wymyślaj faktów."
+        ),
+        ("action_items", false) => format!(
+            "Below is part {idx}/{total} of a longer transcript. List all decisions, takeaways, deadlines and \
+             action items from this part as Markdown bullets. Do not invent facts."
+        ),
+        (_, true) => format!(
+            "Poniżej fragment {idx}/{total} dłuższej transkrypcji. Sporządź zwięzłe notatki w punktach Markdown \
+             z najważniejszymi informacjami, faktami i nazwami własnymi z tego fragmentu. Pisz po polsku."
+        ),
+        (_, false) => format!(
+            "Below is part {idx}/{total} of a longer transcript. Write concise Markdown bullet notes with the key \
+             information, facts and proper nouns from this part."
+        ),
+    }
+}
+
+fn combine_intro(is_pl: bool, total: usize) -> String {
+    if is_pl {
+        format!("Poniżej notatki z {total} kolejnych fragmentów jednej transkrypcji. Na ich podstawie wykonaj zadanie dla całości.\n\n")
+    } else {
+        format!("Below are notes from {total} consecutive parts of one transcript. Use them to complete the task for the whole transcript.\n\n")
+    }
+}
+
+async fn summarize_inner(
+    app: AppHandle,
+    cancel_flag: Arc<AtomicBool>,
+    text: String,
+    mode: String,
+    language: String,
+    preferred_llm_id: Option<String>,
+) -> Result<String> {
+    let mut sidecar_child: Option<CommandChild> = None;
+
+    let (backend, backend_label) = if let Some(ollama_model) = detect_ollama_model().await {
+        let label = format!("Ollama ({ollama_model})");
+        (LlmBackend::Ollama { model: ollama_model }, label)
+    } else {
+        let (child, url, name) = spawn_sidecar(&app, &cancel_flag, preferred_llm_id.as_deref()).await?;
+        sidecar_child = Some(child);
+        let label = format!("llama.cpp ({name})");
+        (LlmBackend::OpenAi { base_url: url, model: name }, label)
+    };
+
+    let result = run_pipeline(&app, &cancel_flag, &backend, &backend_label, &mode, &language, &text).await;
+
+    if let Some(child) = sidecar_child.take() {
+        let _ = child.kill();
+    }
+
+    emit_chunk(&app, "", true, &backend_label);
+    let output = result?;
+    if output.trim().is_empty() {
+        return Err(anyhow!(
+            "Model {backend_label} zwrócił pustą odpowiedź. Spróbuj ponownie lub wybierz inny model."
+        ));
+    }
+    Ok(output)
+}
+
+/// Krótki tekst: jedno żądanie. Długi: części → (notatki → łączenie) lub
+/// (redakcja części po kolei i sklejenie).
+async fn run_pipeline(
+    app: &AppHandle,
+    cancel_flag: &AtomicBool,
+    backend: &LlmBackend,
+    backend_label: &str,
+    mode: &str,
+    language: &str,
+    text: &str,
+) -> Result<String> {
+    let is_pl = language != "en";
+    let system = system_prompt_for_mode(mode, language);
+
+    let chunks = split_into_chunks(text, CHUNK_TOKENS * CHARS_PER_TOKEN);
+    let total = chunks.len();
+
+    if total <= 1 {
+        return chat(app, cancel_flag, backend, backend_label, system, text, true).await;
+    }
+
+    let emit_progress = |phase: &str, step: usize, total: usize| {
+        let _ = app.emit(
+            "ai-summary-progress",
+            SummaryProgressPayload { phase: phase.to_string(), step, total },
+        );
+    };
+
+    if mode == "cleanup" {
+        // Redakcja nie skraca tekstu — każda część trafia do wyniku.
+        let mut out = String::new();
+        for (i, chunk) in chunks.iter().enumerate() {
+            emit_progress("chunk", i + 1, total);
+            if i > 0 {
+                out.push_str("\n\n");
+                emit_chunk(app, "\n\n", false, backend_label);
+            }
+            let part = chat(app, cancel_flag, backend, backend_label, system, chunk, true).await?;
+            out.push_str(part.trim());
+        }
+        return Ok(out);
+    }
+
+    let mut notes = Vec::with_capacity(total);
+    for (i, chunk) in chunks.iter().enumerate() {
+        emit_progress("chunk", i + 1, total);
+        let prompt = chunk_prompt(mode, is_pl, i + 1, total);
+        let note = chat(app, cancel_flag, backend, backend_label, &prompt, chunk, false).await?;
+        notes.push(format!("### {} {}/{}\n{}", if is_pl { "Fragment" } else { "Part" }, i + 1, total, note.trim()));
+    }
+
+    emit_progress("combine", total, total);
+    let combined = format!("{}{}", combine_intro(is_pl, total), notes.join("\n\n"));
+    chat(app, cancel_flag, backend, backend_label, system, &combined, true).await
+}
+
+fn emit_chunk(app: &AppHandle, chunk: &str, done: bool, backend: &str) {
+    let _ = app.emit(
+        "ai-summary-chunk",
+        SummaryChunkPayload {
+            chunk: chunk.to_string(),
+            done,
+            backend: backend.to_string(),
+        },
+    );
+}
+
+/// Jedno żądanie czatu ze strumieniowaniem. `emit` = wysyłaj fragmenty do UI.
+async fn chat(
+    app: &AppHandle,
+    cancel_flag: &AtomicBool,
+    backend: &LlmBackend,
+    backend_label: &str,
+    system: &str,
+    user: &str,
+    emit: bool,
+) -> Result<String> {
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Err(anyhow!("Przetwarzanie AI anulowane przez użytkownika."));
+    }
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        // Ładowanie dużego modelu + prefill długiego fragmentu na CPU/GPU.
+        .read_timeout(Duration::from_secs(600))
+        .build()?;
+
+    let num_ctx = ctx_for(estimate_tokens(system) + estimate_tokens(user));
+    let messages = json!([
+        { "role": "system", "content": system },
+        { "role": "user", "content": user }
+    ]);
+
+    let (url, payload, ollama_native) = match backend {
+        LlmBackend::Ollama { model } => (
+            format!("{OLLAMA_BASE_URL}/api/chat"),
+            json!({
+                "model": model,
+                "stream": true,
+                "messages": messages,
+                "options": { "temperature": 0.2, "num_ctx": num_ctx }
+            }),
+            true,
+        ),
+        LlmBackend::OpenAi { base_url, model } => (
+            format!("{base_url}/v1/chat/completions"),
+            json!({
+                "model": model,
+                "stream": true,
+                "temperature": 0.2,
+                "messages": messages
+            }),
+            false,
+        ),
+    };
+
+    let resp = client
+        .post(url)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| anyhow!("Błąd połączenia z lokalnym LLM: {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(anyhow!("Serwer LLM zwrócił błąd {status}: {body}"));
+    }
+
+    let mut full_output = String::new();
+    // Bufor bajtowy: chunk HTTP może przeciąć znak UTF-8 (polskie litery).
+    let mut line_buf: Vec<u8> = Vec::new();
+    let mut stream = resp.bytes_stream();
+
+    while let Some(chunk) = stream.next().await {
+        if cancel_flag.load(Ordering::SeqCst) {
+            return Err(anyhow!("Przetwarzanie AI anulowane przez użytkownika."));
+        }
+        let chunk = chunk.map_err(|e| anyhow!("Błąd strumienia odpowiedzi: {e}"))?;
+        line_buf.extend_from_slice(&chunk);
+
+        while let Some(newline_idx) = line_buf.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = line_buf.drain(..=newline_idx).collect();
+            let line = String::from_utf8_lossy(&line_bytes);
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+
+            let piece = if ollama_native {
+                parse_ollama_line(line)?
+            } else {
+                match parse_openai_sse_line(line) {
+                    SseLine::Done => return Ok(full_output),
+                    SseLine::Delta(d) => Some(d),
+                    SseLine::Skip => None,
+                }
+            };
+
+            if let Some(delta) = piece {
+                if !delta.is_empty() {
+                    full_output.push_str(&delta);
+                    if emit {
+                        emit_chunk(app, &delta, false, backend_label);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(full_output)
+}
+
+/// Linia NDJSON z `/api/chat` Ollamy.
+fn parse_ollama_line(line: &str) -> Result<Option<String>> {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line) else {
+        return Ok(None);
+    };
+    if let Some(err) = parsed["error"].as_str() {
+        return Err(anyhow!("Ollama zwróciła błąd: {err}"));
+    }
+    Ok(parsed["message"]["content"].as_str().map(String::from))
+}
+
+enum SseLine {
+    Delta(String),
+    Done,
+    Skip,
+}
+
+/// Linia SSE z `/v1/chat/completions` (llama-server).
+fn parse_openai_sse_line(line: &str) -> SseLine {
+    let Some(data) = line.strip_prefix("data:") else {
+        return SseLine::Skip;
+    };
+    let data = data.trim();
+    if data == "[DONE]" {
+        return SseLine::Done;
+    }
+    serde_json::from_str::<serde_json::Value>(data)
+        .ok()
+        .and_then(|v| v["choices"][0]["delta"]["content"].as_str().map(String::from))
+        .map(SseLine::Delta)
+        .unwrap_or(SseLine::Skip)
+}
+
+#[cfg(test)]
+mod pipeline_tests {
+    use super::*;
+
+    #[test]
+    fn short_text_is_one_chunk() {
+        assert_eq!(split_into_chunks("Ala ma kota. Kot ma Alę.", 1000).len(), 1);
+    }
+
+    #[test]
+    fn long_text_splits_without_losing_words() {
+        let sentence = "To jest zdanie testowe o kocie w butach. ";
+        let text = sentence.repeat(2000);
+        let chunks = split_into_chunks(&text, 10_000);
+        assert!(chunks.len() > 1);
+        assert!(chunks.iter().all(|c| c.chars().count() <= 10_000));
+        let rejoined: Vec<&str> = chunks.iter().flat_map(|c| c.split_whitespace()).collect();
+        let original: Vec<&str> = text.split_whitespace().collect();
+        assert_eq!(rejoined, original);
+        // Cięcia na granicach zdań.
+        assert!(chunks[..chunks.len() - 1].iter().all(|c| c.ends_with('.')));
+    }
+
+    #[test]
+    fn ctx_fits_prompt_and_is_bounded() {
+        assert_eq!(ctx_for(100), 4096);
+        assert!(ctx_for(5_200) >= 5_200 + OUTPUT_RESERVE_TOKENS);
+        assert_eq!(ctx_for(1_000_000), MAX_CTX_TOKENS);
+        // Jedna pełna część mieści się w kontekście sidecara.
+        assert!(ctx_for(CHUNK_TOKENS + 300) <= SIDECAR_CTX_TOKENS);
+    }
+
+    #[test]
+    fn parses_ollama_and_openai_lines() {
+        let l = r#"{"message":{"role":"assistant","content":"Kot"},"done":false}"#;
+        assert_eq!(parse_ollama_line(l).unwrap().as_deref(), Some("Kot"));
+        assert!(parse_ollama_line(r#"{"error":"model not found"}"#).is_err());
+        assert!(matches!(parse_openai_sse_line("data: [DONE]"), SseLine::Done));
+        let d = r#"data: {"choices":[{"delta":{"content":"ż"}}]}"#;
+        assert!(matches!(parse_openai_sse_line(d), SseLine::Delta(s) if s == "ż"));
+    }
+}
