@@ -2,8 +2,10 @@
 name = "ai-transkrypt"
 version = "0.2.0"
 description = "A Tauri App"
-authors = ["you"]
+authors = ["Mateusz Iżycki <Hasz2k>"]
 edition = "2024"
+license = "MIT"
+metadata = { year = "2026" }
 
 [lib]
 name = "ai_transkrypt_lib"
@@ -35,6 +37,8 @@ whisper-rs = { version = "0.16.0", features = ["vulkan"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = { version = "0.16.0", features = ["metal"] }
+screencapturekit = "12.0.0"
+hound = "3.5.1"
 
 [profile.release]
 codegen-units = 1
