@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pobiera sidecar llama-server + biblioteki z oficjalnego wydania llama.cpp
 # dla bieżącej platformy i umieszcza je tam, gdzie oczekuje ich Tauri:
-#   src-tauri/binaries/llama-server-<target-triple>
+#   src-tauri/binaries/ai-transkrypt-llama-server-<target-triple>
 #   src-tauri/resources/llama-libs/
 #
 # Użycie:  ./scripts/fetch-llama.sh            (domyślne wydanie)
@@ -14,6 +14,9 @@ LLAMA_BUILD="${LLAMA_BUILD:-b12843}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN_DIR="$ROOT/src-tauri/binaries"
 LIB_DIR="$ROOT/src-tauri/resources/llama-libs"
+# Unikalna nazwa: Tauri instaluje sidecar w /usr/bin, a `llama-server`
+# kolidowałby z pakietem llama.cpp z dystrybucji (konflikt plików w deb/rpm).
+SIDECAR_NAME="ai-transkrypt-llama-server"
 
 os="$(uname -s)"
 arch="$(uname -m)"
@@ -40,25 +43,69 @@ server="$(find "$tmp/unpacked" -type f -name llama-server | head -n 1)"
 [ -n "$server" ] || { echo "Brak llama-server w $archive" >&2; exit 1; }
 src_dir="$(dirname "$server")"
 
+sidecar="$BIN_DIR/$SIDECAR_NAME-$triple"
 mkdir -p "$BIN_DIR" "$LIB_DIR"
-# Czyścimy stare biblioteki, żeby nie mieszać wersji.
-rm -f "$LIB_DIR"/lib*
-cp "$server" "$BIN_DIR/llama-server-$triple"
-chmod +x "$BIN_DIR/llama-server-$triple"
+# Czyścimy stare biblioteki i starą nazwę sidecara, żeby nie mieszać wersji.
+rm -f "$LIB_DIR"/lib* "$BIN_DIR/llama-server-$triple"
+cp "$server" "$sidecar"
+chmod +x "$sidecar"
 
-# Kopiujemy biblioteki (z symlinkami), pomijając narzędzia niepotrzebne serwerowi
-# (bench, cli, quantize, perplexity…) — oszczędza kilkadziesiąt MB w paczce.
-for lib in "$src_dir"/lib*; do
-  name="$(basename "$lib")"
-  case "$name" in
-    *-impl.*) [[ "$name" == libllama-server-impl.* ]] || continue ;;
+# Nazwy bibliotek, których szuka loader (NEEDED / install name).
+needed_of() {
+  if [ "$os" = "Darwin" ]; then
+    otool -L "$1" 2>/dev/null | tail -n +2 | awk '{print $1}' | xargs -n1 basename 2>/dev/null || true
+  else
+    readelf -d "$1" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' || true
+  fi
+}
+
+# Biblioteki potrzebne serwerowi: bez narzędzi (bench, cli, quantize, perplexity…).
+is_wanted() {
+  case "$1" in
+    *-impl.*) [[ "$1" == libllama-server-impl.* ]] ;;
+    *) return 0 ;;
   esac
-  cp -P "$lib" "$LIB_DIR/"
+}
+
+needed="$(
+  {
+    needed_of "$server"
+    for f in "$src_dir"/lib*; do
+      [ -L "$f" ] || needed_of "$f"
+    done
+  } | sort -u
+)"
+
+# Tauri kopiuje symlinki jako pełne pliki (libllama.so, .so.1, .so.1.1.0 = 3 kopie),
+# więc każdą bibliotekę zapisujemy raz — pod nazwą, której szuka loader.
+# Backendy ggml (cpu-*, vulkan, metal) nie mają wersji i są ładowane po nazwie.
+for real in "$src_dir"/lib*; do
+  [ -L "$real" ] && continue
+  base="$(basename "$real")"
+  is_wanted "$base" || continue
+
+  names="$base"
+  for link in "$src_dir"/lib*; do
+    [ -L "$link" ] || continue
+    target="$(cd "$src_dir" && basename "$(readlink -f "$link" 2>/dev/null || python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$link")")"
+    [ "$target" = "$base" ] && names="$names $(basename "$link")"
+  done
+
+  keep=""
+  for n in $names; do
+    grep -qxF "$n" <<<"$needed" && keep="$keep $n"
+  done
+  if [ -z "$keep" ]; then
+    # Nikt nie linkuje — biblioteka ładowana dynamicznie: najkrótsza nazwa.
+    keep="$(tr ' ' '\n' <<<"$names" | awk '{ print length, $0 }' | sort -n | head -n 1 | cut -d' ' -f2)"
+  fi
+  for n in $keep; do
+    cp "$real" "$LIB_DIR/$n"
+  done
 done
 
 if [ "$os" = "Darwin" ]; then
-  sidecar="$BIN_DIR/llama-server-$triple"
-  # W .app: Contents/MacOS/llama-server, biblioteki w
+  # W .app: Contents/MacOS/ai-transkrypt-llama-server, biblioteki w
   # Contents/Resources/resources/llama-libs — dodajemy rpath do tego katalogu
   # (pewniejsze niż DYLD_LIBRARY_PATH).
   install_name_tool -add_rpath "@executable_path/../Resources/resources/llama-libs" "$sidecar" 2>/dev/null || true
@@ -67,18 +114,18 @@ if [ "$os" = "Darwin" ]; then
   # Zmiana rpath unieważnia podpis — arm64 wymaga co najmniej podpisu ad-hoc.
   codesign --force --sign - "$sidecar"
   for lib in "$LIB_DIR"/*.dylib; do
-    [ -L "$lib" ] || codesign --force --sign - "$lib"
+    codesign --force --sign - "$lib"
   done
   xattr -cr "$BIN_DIR" "$LIB_DIR" 2>/dev/null || true
 fi
 
-echo "==> Sidecar: $BIN_DIR/llama-server-$triple"
+echo "==> Sidecar: $sidecar"
 echo "==> Biblioteki: $LIB_DIR ($(du -sh "$LIB_DIR" | cut -f1))"
 
 # Szybki test: wersja i urządzenia (Metal / Vulkan).
 (
   cd "$LIB_DIR"
   export LD_LIBRARY_PATH="$LIB_DIR" DYLD_LIBRARY_PATH="$LIB_DIR"
-  "$BIN_DIR/llama-server-$triple" --version 2>&1 | grep -E '^version' || true
-  "$BIN_DIR/llama-server-$triple" --list-devices 2>&1 | sed -n '/Available devices/,$p' || true
+  "$sidecar" --version 2>&1 | grep -E '^version' || true
+  "$sidecar" --list-devices 2>&1 | sed -n '/Available devices/,$p' || true
 )

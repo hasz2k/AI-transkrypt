@@ -3,7 +3,7 @@ use std::process::Command;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_shell::ShellExt;
 
-use crate::commands::summarize::{detect_ollama_model, llama_lib_dirs};
+use crate::commands::summarize::{detect_ollama_model, llama_lib_dirs, SIDECAR_NAME};
 
 fn run_cmd(bin: &str, args: &[&str]) -> String {
     Command::new(bin)
@@ -45,7 +45,7 @@ async fn llama_server_info(app: &AppHandle) -> String {
     let build = |args: &[&str]| -> Result<_, String> {
         let mut cmd = app
             .shell()
-            .sidecar("llama-server")
+            .sidecar(SIDECAR_NAME)
             .map_err(|e| format!("brak sidecara: {e}"))?
             .args(args);
         if let Some(first) = lib_dirs.first() {

@@ -13,6 +13,10 @@ use tauri_plugin_shell::ShellExt;
 use crate::commands::model::resolve_installed_llm;
 
 const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
+/// Nazwa sidecara (`externalBin` w tauri.conf.json). Unikalna, bo Tauri instaluje
+/// go w /usr/bin — `llama-server` kolidowałby z pakietami llama.cpp z dystrybucji.
+pub(crate) const SIDECAR_NAME: &str = "ai-transkrypt-llama-server";
+
 /// Maksymalny czas ładowania modelu przez llama-server.
 const SIDECAR_STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -229,7 +233,9 @@ pub(crate) fn llama_lib_dirs(app: &AppHandle) -> Vec<PathBuf> {
     dirs.push(PathBuf::from("src-tauri/resources/llama-libs"));
 
     dirs.into_iter()
-        .filter(|d| d.join("libllama-server-impl.so").exists() || d.join("libllama.dylib").exists())
+        .filter(|d| {
+            d.join("libllama-server-impl.so").exists() || d.join("libllama-server-impl.dylib").exists()
+        })
         .filter_map(|d| d.canonicalize().ok())
         .collect()
 }
@@ -321,7 +327,7 @@ async fn spawn_sidecar(
 
     let mut cmd = app
         .shell()
-        .sidecar("llama-server")
+        .sidecar(SIDECAR_NAME)
         .map_err(|e| anyhow!("Nie można zainicjować sidecara llama-server: {e}"))?
         .args([
             "-m",
