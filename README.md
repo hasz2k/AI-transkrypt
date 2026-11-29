@@ -2,9 +2,9 @@
 
 # AI Transkrypt
 
-**Local, private desktop transcription for audio, video and system sound — no cloud, no uploads.**
+**Local, private desktop transcription for audio, video, system sound and microphone — no cloud, no uploads.**
 
-[![Version](https://img.shields.io/badge/version-0.1.1--beta-orange.svg)](https://github.com/hasz2k/AI-transkrypt/releases)
+[![Version](https://img.shields.io/badge/version-0.2.0-orange.svg)](https://github.com/hasz2k/AI-transkrypt/releases)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20(Apple%20Silicon)-lightgrey.svg)](#-installation)
 [![PayPal](https://img.shields.io/badge/PayPal-Support%20the%20project-00457C?logo=paypal&logoColor=white)](https://paypal.me/hasz2k)
@@ -34,46 +34,65 @@
 
 ### Why AI Transkrypt?
 
-Most transcription tools send your recordings to someone else's server. AI Transkrypt runs **whisper.cpp** directly on your machine, so interviews, meetings and lectures stay on your computer. It uses **Vulkan** on Linux and **Metal** on macOS for native GPU acceleration — no CUDA, Python or PyTorch required.
+Most transcription tools send your recordings to someone else's server. AI Transkrypt runs **whisper.cpp** (via `whisper-rs`) directly on your machine, so interviews, meetings and lectures stay on your computer. It uses **Vulkan** (with a CPU fallback) on Linux and **Metal** on macOS for native hardware acceleration — no CUDA, Python, PyTorch, subscriptions or API keys required.
 
 ### ✨ Features
 
 | | |
 |---|---|
 | 🔒 **100% local** | Audio files and transcripts never leave your machine. |
-| ⚡ **Native GPU acceleration** | Fast inference via **Vulkan** on Linux (AMD/Intel; NVIDIA should work via Vulkan but is **not tested yet**) and **Metal** on macOS (Apple Silicon). |
-| 🎧 **System audio capture** | Record desktop audio (online meetings, browser, lectures) with one click via PipeWire `pw-record` (Linux) or native `ScreenCaptureKit` (macOS 13.0+, no virtual audio drivers needed). |
+| ⚡ **Native GPU acceleration** | Fast inference via **Vulkan** on Linux (AMD/Intel, with CPU fallback; NVIDIA should work via Vulkan but is **not tested yet**) and **Metal** on macOS (Apple Silicon). |
+| 🎧 **System audio & microphone capture** | Record desktop audio (online meetings, browser, lectures) with one click. **Linux:** choose between system audio and microphone via PipeWire `pw-record` / `pactl`. **macOS:** native `ScreenCaptureKit` (macOS 13.0+, no virtual audio drivers needed). |
+| 🧠 **Built-in model manager** | Download, switch and delete Whisper GGML models (`tiny`, `base`, `small`, `medium`, `large-v3-turbo`) right inside the app. |
 | 🎞️ **Wide format support** | `.wav` `.mp3` `.flac` `.ogg` `.m4a` `.mp4` `.mkv` `.webm`, decoded and resampled to 16 kHz mono in pure Rust. |
-| 📄 **TXT & PDF export** | Plain text or a formatted PDF with full Unicode / Polish diacritics support. |
-| 🌍 **Bilingual UI** | Switch the interface between Polish and English. Recognition language: Polish, English or Auto. |
+| ⏱️ **Timestamps & multi-format export** | Timestamped transcript view and export to **TXT**, **SRT**, **VTT** or **PDF** (full Unicode / Polish diacritics support). |
+| 🌍 **Bilingual UI** | Interface language (Polish / English) is detected automatically from your OS. Recognition language: Polish, English or Auto. |
 | 🛑 **Task cancellation** | Stop a running transcription at any time. |
 | 🧪 **Opt-in diagnostics** | Copy an environment report (no recording content) to the clipboard and open a GitHub issue in one click. |
 
 ### 📦 Installation
 
-> Currently available for **Linux** and **macOS (Apple Silicon)**. Windows builds are planned for v0.2.0.
+> Currently available for **Linux** and **macOS (Apple Silicon)**. Windows builds are planned for a future release.
+
+Download the latest release (**v0.2.0**) from **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**.
 
 #### 🐧 Linux
 
-**Requirements:**
-- **PipeWire** with `pw-record` (package `pipewire-utils` or equivalent), required for system audio capture
-- **Vulkan drivers**, e.g. `mesa-vulkan-drivers` for AMD/Intel
+Tested on CachyOS / Arch, Debian and Fedora.
+
+**Runtime requirements:**
+- **PipeWire** with `pw-record` (package `pipewire` on Arch, `pipewire-utils` or equivalent elsewhere), required for audio capture
+- **`pactl`** (package `libpulse` on Arch, `pulseaudio-utils` on Debian/Ubuntu/Fedora), used to list and select audio sources
+- **`webkit2gtk-4.1`**
+- **Vulkan drivers**, e.g. `vulkan-radeon` / `vulkan-intel` (Arch) or `mesa-vulkan-drivers` (Debian/Fedora) for AMD/Intel — without them the app falls back to CPU
 
 > ⚠️ **NVIDIA GPUs have not been tested yet.** If you run AI Transkrypt on an NVIDIA card, please share your results (working or not) in [GitHub Issues](https://github.com/hasz2k/AI-transkrypt/issues), ideally with the built-in diagnostics report.
 
-Download the latest `.AppImage` or `.deb` from **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**.
+**Tarball (x86_64, any distro):**
+
+```bash
+tar -xzf ai-transkrypt-0.2.0-linux-x86_64.tar.gz
+chmod +x ai-transkrypt
+./ai-transkrypt
+```
 
 **AppImage:**
 
 ```bash
-chmod +x ai-transkrypt_0.1.1_amd64.AppImage
-./ai-transkrypt_0.1.1_amd64.AppImage
+chmod +x ai-transkrypt_0.2.0_amd64.AppImage
+./ai-transkrypt_0.2.0_amd64.AppImage
 ```
 
 **Debian / Ubuntu:**
 
 ```bash
-sudo apt install ./ai-transkrypt_0.1.1_amd64.deb
+sudo apt install ./ai-transkrypt_0.2.0_amd64.deb
+```
+
+**Fedora:**
+
+```bash
+sudo dnf install ./ai-transkrypt-0.2.0-1.x86_64.rpm
 ```
 
 #### 🍎 macOS (Apple Silicon)
@@ -81,46 +100,52 @@ sudo apt install ./ai-transkrypt_0.1.1_amd64.deb
 **Requirements:**
 - **macOS 13.0 (Ventura)** or later on **Apple Silicon (`arm64` — M1 / M2 / M3 / M4)**
 
-Download the latest `ai-transkrypt_*_aarch64.dmg` from **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**, drag **ai-transkrypt.app** to `/Applications`, and run:
+Download `ai-transkrypt_0.2.0_aarch64.dmg` from **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**, drag **ai-transkrypt.app** to `/Applications`, and run:
 
 ```bash
 xattr -cr /Applications/ai-transkrypt.app
 ```
 
-> ℹ️ Because the release binary is ad-hoc signed, removing the Gatekeeper quarantine attribute (`xattr -cr`) is required before the first launch. On first run, grant **Screen & System Audio Recording** permission in *System Settings → Privacy & Security*.
+> ℹ️ Because the release binary is ad-hoc signed, removing the Gatekeeper quarantine attribute (`xattr -cr`) is required before the first launch. To capture system audio, grant **Screen & System Audio Recording** permission in *System Settings → Privacy & Security*.
 
-On first launch the app downloads a local Whisper model into your user data directory (`models/` subfolder). This happens once and needs an internet connection. After that, transcription runs fully offline.
+Whisper models are downloaded through the built-in model manager into your user data directory (`models/` subfolder). Only the download needs an internet connection; after that, transcription runs fully offline.
 
 ### 🎙️ Usage
 
-1. Launch the app and wait for the model download to finish (first run only).
+1. Launch the app and download a Whisper model in the **model manager** (e.g. `small` or `large-v3-turbo`). You can switch or delete models at any time.
 2. Choose the recognition language: **Polish**, **English** or **Auto**.
-3. Either **open a file** (audio or video) or **record system audio** with one click.
+3. Either **open a file** (audio or video) or **record audio** with one click. On Linux, pick the source first: **system audio** or **microphone**.
 4. Start the transcription. You can cancel it at any time.
-5. Export the result to **`.txt`** or **`.pdf`**.
+5. Review the timestamped result and export it to **`.txt`**, **`.srt`**, **`.vtt`** or **`.pdf`**.
 
 ### 🛠️ Building from source
 
 #### Development requirements
 
-- **Node.js ≥ 20** and **pnpm** (or **npm**)
-- **Rust** (stable toolchain via [rustup](https://rustup.rs))
-- **Linux dependencies:** `webkit2gtk-4.1`, `gtk3`, `libayatana-appindicator`, `librsvg`, `cmake`, `clang`, `shaderc` / Vulkan headers
-- **macOS dependencies:** Full **Xcode** installation (`xcode-select` pointing to `/Applications/Xcode.app/Contents/Developer`) and `cmake`
+- **Node.js ≥ 20** and **npm**
+- **Rust** (stable toolchain via [rustup](https://rustup.rs): `cargo`, `rustc`)
+- **Linux dependencies:** `webkit2gtk-4.1`, `openssl`, `libappindicator-gtk3` / `libayatana-appindicator`, `librsvg`, `pipewire`, `cmake`, `clang`, `shaderc` / Vulkan headers
+- **macOS dependencies:** **Xcode Command Line Tools** (macOS 13.0+ SDK) and `cmake`
+
+**Arch / CachyOS:**
+
+```bash
+sudo pacman -S --needed base-devel webkit2gtk-4.1 openssl libappindicator-gtk3 librsvg pipewire clang cmake
+```
 
 #### Run in development mode
 
 ```bash
 git clone https://github.com/hasz2k/AI-transkrypt.git
 cd AI-transkrypt
-pnpm install
-pnpm tauri dev
+npm install
+npm run tauri dev
 ```
 
 #### Production build
 
 ```bash
-pnpm tauri build
+npm run tauri build
 ```
 
 The packages are written to `src-tauri/target/release/bundle/`.
@@ -132,30 +157,30 @@ The packages are written to `src-tauri/target/release/bundle/`.
 | Desktop shell | [Tauri v2](https://tauri.app) |
 | Frontend | React 19 |
 | Backend | Rust |
-| Speech recognition | [whisper.cpp](https://github.com/ggerganov/whisper.cpp) + Vulkan (Linux) / Metal (macOS) |
-| Audio capture | PipeWire `pw-record` (Linux) / `ScreenCaptureKit` (macOS) |
+| Speech recognition | [whisper-rs](https://github.com/tazz4843/whisper-rs) / [whisper.cpp](https://github.com/ggerganov/whisper.cpp) + Vulkan / CPU (Linux) / Metal (macOS) |
+| Audio capture | PipeWire `pw-record` + `pactl` (Linux) / `ScreenCaptureKit` (macOS) |
 
 ### 🗺️ Roadmap
 
 AI Transkrypt follows an **Open Core** model: the core desktop app stays free and open source under AGPL-3.0.
 
-- [x] **Phase 1 — v0.1.x-beta: Core MVP & stabilization** *(current)*
+- [x] **Phase 1 — v0.1.x-beta: Core MVP & stabilization**
   - [x] Local transcription of audio/video files (whisper.cpp + Vulkan / Metal)
   - [x] System audio capture via PipeWire (Linux) and ScreenCaptureKit (macOS)
   - [x] macOS Apple Silicon (`.app` / `.dmg`) port
   - [x] TXT and PDF export
   - [x] Task cancellation
   - [x] Opt-in diagnostics
-- [ ] **Phase 2 — v0.2.0: Open source expansion**
-  - [ ] Automatic UI language detection based on OS locale (`pl` / `en` fallback)
-  - [ ] In-app Whisper model manager (`base`, `small`, `medium`, `large-v3-turbo`)
-  - [ ] Timestamps and `.srt` / `.vtt` subtitle export
-  - [ ] Audio source selector (microphone vs. a specific app/window)
-  - [ ] Official Windows builds
-- [ ] **Phase 3 — Pro edition**
+- [x] **Phase 2 — v0.2.0: Open source expansion** *(current)*
+  - [x] Automatic UI language detection based on OS locale (`pl` / `en` fallback)
+  - [x] In-app Whisper model manager (`tiny`, `base`, `small`, `medium`, `large-v3-turbo`)
+  - [x] Timestamps and `.srt` / `.vtt` subtitle export
+  - [x] Audio source selector on Linux (system audio vs. microphone)
+  - [x] Additional Linux packages: `.rpm` and `.tar.gz`
+- [ ] **Phase 3 — v0.3.0+**
+  - [ ] Offline AI post-processing (LFM3-Omni-2B / llama.cpp): meeting summaries, action items and punctuation cleanup, fully local
   - [ ] Speaker diarization
-  - [ ] Meeting summaries, action items and translation with local LLMs (e.g. Ollama)
-  - [ ] Batch queue processing
+  - [ ] Official Windows builds
 
 ### 🐛 Reporting bugs
 
@@ -190,46 +215,65 @@ The open-source edition is licensed under the **GNU Affero General Public Licens
 
 ### Dlaczego AI Transkrypt?
 
-Większość narzędzi do transkrypcji wysyła nagrania na cudzy serwer. AI Transkrypt uruchamia **whisper.cpp** bezpośrednio na Twoim komputerze, więc wywiady, spotkania i wykłady nigdzie nie wychodzą. Akceleracja GPU działa natywnie przez **Vulkan** (Linux) i **Metal** (macOS), więc nie potrzebujesz CUDA, Pythona ani PyTorcha.
+Większość narzędzi do transkrypcji wysyła nagrania na cudzy serwer. AI Transkrypt uruchamia **whisper.cpp** (przez `whisper-rs`) bezpośrednio na Twoim komputerze, więc wywiady, spotkania i wykłady nigdzie nie wychodzą. Akceleracja sprzętowa działa natywnie przez **Vulkan** (z awaryjnym trybem CPU) na Linuxie i **Metal** na macOS, więc nie potrzebujesz CUDA, Pythona, PyTorcha, subskrypcji ani kluczy API.
 
 ### ✨ Funkcje
 
 | | |
 |---|---|
 | 🔒 **100% lokalnie** | Nagrania i wygenerowany tekst nigdy nie opuszczają Twojego komputera. |
-| ⚡ **Natywna akceleracja GPU** | Szybka transkrypcja przez **Vulkan** na Linuxie (AMD i Intel; NVIDIA powinna działać przez Vulkan, ale **nie była jeszcze testowana**) oraz **Metal** na macOS (Apple Silicon). |
-| 🎧 **Nagrywanie dźwięku systemowego** | Nagrywanie prosto z wyjścia audio (spotkania online, przeglądarka, wykłady) jednym kliknięciem przez PipeWire `pw-record` (Linux) lub natywne `ScreenCaptureKit` (macOS 13.0+, bez wirtualnych sterowników audio). |
+| ⚡ **Natywna akceleracja GPU** | Szybka transkrypcja przez **Vulkan** na Linuxie (AMD i Intel, z awaryjnym trybem CPU; NVIDIA powinna działać przez Vulkan, ale **nie była jeszcze testowana**) oraz **Metal** na macOS (Apple Silicon). |
+| 🎧 **Nagrywanie dźwięku systemowego i mikrofonu** | Nagrywanie prosto z wyjścia audio (spotkania online, przeglądarka, wykłady) jednym kliknięciem. **Linux:** wybór między dźwiękiem systemowym a mikrofonem przez PipeWire `pw-record` / `pactl`. **macOS:** natywne `ScreenCaptureKit` (macOS 13.0+, bez wirtualnych sterowników audio). |
+| 🧠 **Wbudowany menedżer modeli** | Pobieranie, przełączanie i usuwanie modeli Whisper GGML (`tiny`, `base`, `small`, `medium`, `large-v3-turbo`) bezpośrednio w aplikacji. |
 | 🎞️ **Wiele formatów** | `.wav` `.mp3` `.flac` `.ogg` `.m4a` `.mp4` `.mkv` `.webm`, dekodowanie i resampling do 16 kHz mono w czystym Ruście. |
-| 📄 **Eksport TXT i PDF** | Czysty tekst albo sformatowany PDF z pełną obsługą polskich znaków. |
-| 🌍 **Dwujęzyczny interfejs** | Przełączanie interfejsu między polskim i angielskim. Język rozpoznawania: polski, angielski lub automatyczny. |
+| ⏱️ **Znaczniki czasu i eksport wieloformatowy** | Podgląd transkrypcji ze znacznikami czasu i eksport do **TXT**, **SRT**, **VTT** lub **PDF** (z pełną obsługą polskich znaków). |
+| 🌍 **Dwujęzyczny interfejs** | Język interfejsu (polski / angielski) jest wykrywany automatycznie na podstawie ustawień systemu. Język rozpoznawania: polski, angielski lub automatyczny. |
 | 🛑 **Anulowanie zadań** | Trwającą transkrypcję możesz przerwać w dowolnym momencie. |
 | 🧪 **Diagnostyka (opt-in)** | Kopiowanie raportu środowiska (bez treści nagrań) do schowka i zgłaszanie błędu na GitHubie jednym kliknięciem. |
 
 ### 📦 Instalacja
 
-> Obecnie dostępne dla systemów **Linux** oraz **macOS (Apple Silicon)**. Wersja na Windows jest planowana w v0.2.0.
+> Obecnie dostępne dla systemów **Linux** oraz **macOS (Apple Silicon)**. Wersja na Windows jest planowana w jednym z kolejnych wydań.
+
+Pobierz najnowsze wydanie (**v0.2.0**) z zakładki **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**.
 
 #### 🐧 Linux
 
-**Wymagania:**
-- **PipeWire** z narzędziem `pw-record` (pakiet `pipewire-utils` lub odpowiednik), potrzebne do nagrywania dźwięku systemowego
-- **Sterowniki Vulkan**, np. `mesa-vulkan-drivers` dla AMD/Intel
+Testowane na CachyOS / Arch, Debianie i Fedorze.
+
+**Wymagania systemowe:**
+- **PipeWire** z narzędziem `pw-record` (pakiet `pipewire` na Archu, `pipewire-utils` lub odpowiednik w innych dystrybucjach), potrzebne do nagrywania dźwięku
+- **`pactl`** (pakiet `libpulse` na Archu, `pulseaudio-utils` na Debianie/Ubuntu/Fedorze), służy do wykrywania i wyboru źródeł dźwięku
+- **`webkit2gtk-4.1`**
+- **Sterowniki Vulkan**, np. `vulkan-radeon` / `vulkan-intel` (Arch) lub `mesa-vulkan-drivers` (Debian/Fedora) dla AMD/Intel — bez nich aplikacja przełącza się na CPU
 
 > ⚠️ **Karty NVIDIA nie były jeszcze testowane.** Jeśli uruchamiasz AI Transkrypt na karcie NVIDIA, podziel się wynikiem (działa czy nie) w [GitHub Issues](https://github.com/hasz2k/AI-transkrypt/issues), najlepiej z dołączonym raportem diagnostycznym.
 
-Pobierz najnowszy plik `.AppImage` lub `.deb` z zakładki **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**.
+**Archiwum (x86_64, dowolna dystrybucja):**
+
+```bash
+tar -xzf ai-transkrypt-0.2.0-linux-x86_64.tar.gz
+chmod +x ai-transkrypt
+./ai-transkrypt
+```
 
 **AppImage:**
 
 ```bash
-chmod +x ai-transkrypt_0.1.1_amd64.AppImage
-./ai-transkrypt_0.1.1_amd64.AppImage
+chmod +x ai-transkrypt_0.2.0_amd64.AppImage
+./ai-transkrypt_0.2.0_amd64.AppImage
 ```
 
 **Debian / Ubuntu:**
 
 ```bash
-sudo apt install ./ai-transkrypt_0.1.1_amd64.deb
+sudo apt install ./ai-transkrypt_0.2.0_amd64.deb
+```
+
+**Fedora:**
+
+```bash
+sudo dnf install ./ai-transkrypt-0.2.0-1.x86_64.rpm
 ```
 
 #### 🍎 macOS (Apple Silicon)
@@ -237,46 +281,52 @@ sudo apt install ./ai-transkrypt_0.1.1_amd64.deb
 **Wymagania:**
 - **macOS 13.0 (Ventura)** lub nowszy na **Apple Silicon (`arm64` — M1 / M2 / M3 / M4)**
 
-Pobierz najnowszy plik `ai-transkrypt_*_aarch64.dmg` z zakładki **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**, przeciągnij **ai-transkrypt.app** do `/Applications`, a następnie usuń flagę kwarantanny Gatekeepera w Terminalu:
+Pobierz plik `ai-transkrypt_0.2.0_aarch64.dmg` z zakładki **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**, przeciągnij **ai-transkrypt.app** do `/Applications`, a następnie usuń flagę kwarantanny Gatekeepera w Terminalu:
 
 ```bash
 xattr -cr /Applications/ai-transkrypt.app
 ```
 
-> ℹ️ Ponieważ paczka nie jest podpisana płatnym certyfikatem Apple Developer ID, przed pierwszym uruchomieniem należy zdjąć atrybut kwarantanny (`xattr -cr`). Przy pierwszym starcie zezwól na dostęp w *Ustawienia systemowe → Prywatność i ochrona → Nagrywanie ekranu i dźwięku systemowego*.
+> ℹ️ Ponieważ paczka nie jest podpisana płatnym certyfikatem Apple Developer ID, przed pierwszym uruchomieniem należy zdjąć atrybut kwarantanny (`xattr -cr`). Aby nagrywać dźwięk systemowy, zezwól na dostęp w *Ustawienia systemowe → Prywatność i ochrona → Nagrywanie ekranu i dźwięku systemowego*.
 
-Przy pierwszym uruchomieniu aplikacja pobiera lokalny model Whisper do katalogu danych użytkownika (podfolder `models/`). Dzieje się to tylko raz i wymaga internetu. Potem transkrypcja działa w pełni offline.
+Modele Whisper pobierasz przez wbudowany menedżer modeli do katalogu danych użytkownika (podfolder `models/`). Internet jest potrzebny tylko do pobrania modelu. Potem transkrypcja działa w pełni offline.
 
 ### 🎙️ Jak używać
 
-1. Uruchom aplikację i poczekaj na pobranie modelu (tylko za pierwszym razem).
+1. Uruchom aplikację i pobierz model Whisper w **menedżerze modeli** (np. `small` lub `large-v3-turbo`). Modele możesz w każdej chwili przełączać lub usuwać.
 2. Wybierz język rozpoznawania: **polski**, **angielski** lub **automatyczny**.
-3. **Otwórz plik** (audio lub wideo) albo **nagraj dźwięk systemowy** jednym kliknięciem.
+3. **Otwórz plik** (audio lub wideo) albo **nagraj dźwięk** jednym kliknięciem. Na Linuxie najpierw wybierz źródło: **dźwięk systemowy** lub **mikrofon**.
 4. Uruchom transkrypcję. W każdej chwili możesz ją anulować.
-5. Wyeksportuj wynik do **`.txt`** lub **`.pdf`**.
+5. Przejrzyj wynik ze znacznikami czasu i wyeksportuj go do **`.txt`**, **`.srt`**, **`.vtt`** lub **`.pdf`**.
 
 ### 🛠️ Budowanie ze źródeł
 
 #### Wymagania deweloperskie
 
-- **Node.js ≥ 20** oraz **pnpm** (lub **npm**)
-- **Rust** (stabilny toolchain przez [rustup](https://rustup.rs))
-- **Zależności systemowe Linux:** `webkit2gtk-4.1`, `gtk3`, `libayatana-appindicator`, `librsvg`, `cmake`, `clang`, `shaderc` / nagłówki Vulkan
-- **Zależności systemowe macOS:** pełna instalacja **Xcode** (`xcode-select` wskazujący na `/Applications/Xcode.app/Contents/Developer`) oraz `cmake`
+- **Node.js ≥ 20** oraz **npm**
+- **Rust** (stabilny toolchain przez [rustup](https://rustup.rs): `cargo`, `rustc`)
+- **Zależności systemowe Linux:** `webkit2gtk-4.1`, `openssl`, `libappindicator-gtk3` / `libayatana-appindicator`, `librsvg`, `pipewire`, `cmake`, `clang`, `shaderc` / nagłówki Vulkan
+- **Zależności systemowe macOS:** **Xcode Command Line Tools** (SDK macOS 13.0+) oraz `cmake`
+
+**Arch / CachyOS:**
+
+```bash
+sudo pacman -S --needed base-devel webkit2gtk-4.1 openssl libappindicator-gtk3 librsvg pipewire clang cmake
+```
 
 #### Uruchomienie w trybie deweloperskim
 
 ```bash
 git clone https://github.com/hasz2k/AI-transkrypt.git
 cd AI-transkrypt
-pnpm install
-pnpm tauri dev
+npm install
+npm run tauri dev
 ```
 
 #### Budowanie paczki produkcyjnej
 
 ```bash
-pnpm tauri build
+npm run tauri build
 ```
 
 Gotowe paczki trafiają do `src-tauri/target/release/bundle/`.
@@ -288,30 +338,30 @@ Gotowe paczki trafiają do `src-tauri/target/release/bundle/`.
 | Aplikacja desktopowa | [Tauri v2](https://tauri.app) |
 | Frontend | React 19 |
 | Backend | Rust |
-| Rozpoznawanie mowy | [whisper.cpp](https://github.com/ggerganov/whisper.cpp) + Vulkan (Linux) / Metal (macOS) |
-| Przechwytywanie dźwięku | PipeWire `pw-record` (Linux) / `ScreenCaptureKit` (macOS) |
+| Rozpoznawanie mowy | [whisper-rs](https://github.com/tazz4843/whisper-rs) / [whisper.cpp](https://github.com/ggerganov/whisper.cpp) + Vulkan / CPU (Linux) / Metal (macOS) |
+| Przechwytywanie dźwięku | PipeWire `pw-record` + `pactl` (Linux) / `ScreenCaptureKit` (macOS) |
 
 ### 🗺️ Plan rozwoju
 
 Projekt rozwijany jest w modelu **Open Core**: podstawowa wersja desktopowa pozostaje darmowa i otwarta na licencji AGPL-3.0.
 
-- [x] **Faza 1 — v0.1.x-beta: fundamenty i stabilizacja** *(aktualna)*
+- [x] **Faza 1 — v0.1.x-beta: fundamenty i stabilizacja**
   - [x] Lokalna transkrypcja plików audio/wideo (whisper.cpp + Vulkan / Metal)
   - [x] Nagrywanie dźwięku systemowego przez PipeWire (Linux) oraz ScreenCaptureKit (macOS)
   - [x] Port na macOS Apple Silicon (`.app` / `.dmg`)
   - [x] Eksport do TXT i PDF
   - [x] Anulowanie zadań w trakcie
   - [x] Raporty diagnostyczne (opt-in)
-- [ ] **Faza 2 — v0.2.0: rozszerzenie wersji Open Source**
-  - [ ] Automatyczne wykrywanie języka interfejsu na podstawie ustawień systemu (`pl` / `en`)
-  - [ ] Wybór modelu Whisper w interfejsie (`base`, `small`, `medium`, `large-v3-turbo`)
-  - [ ] Znaczniki czasu i eksport napisów `.srt` / `.vtt`
-  - [ ] Wybór źródła dźwięku (mikrofon albo konkretna aplikacja/okno)
-  - [ ] Oficjalne wydania na Windows
-- [ ] **Faza 3 — wersja Pro**
+- [x] **Faza 2 — v0.2.0: rozszerzenie wersji Open Source** *(aktualna)*
+  - [x] Automatyczne wykrywanie języka interfejsu na podstawie ustawień systemu (`pl` / `en`)
+  - [x] Menedżer modeli Whisper w interfejsie (`tiny`, `base`, `small`, `medium`, `large-v3-turbo`)
+  - [x] Znaczniki czasu i eksport napisów `.srt` / `.vtt`
+  - [x] Wybór źródła dźwięku na Linuxie (dźwięk systemowy albo mikrofon)
+  - [x] Dodatkowe paczki dla Linuxa: `.rpm` i `.tar.gz`
+- [ ] **Faza 3 — v0.3.0+**
+  - [ ] Post-processing AI offline (LFM3-Omni-2B / llama.cpp): streszczenia spotkań, listy zadań i korekta interpunkcji, w pełni lokalnie
   - [ ] Rozpoznawanie mówców (diaryzacja)
-  - [ ] Podsumowania spotkań, listy zadań i tłumaczenia z lokalnymi modelami LLM (np. Ollama)
-  - [ ] Przetwarzanie wsadowe (kolejka wielu plików)
+  - [ ] Oficjalne wydania na Windows
 
 ### 🐛 Zgłaszanie błędów
 
