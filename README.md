@@ -139,8 +139,11 @@ sudo pacman -S --needed base-devel webkit2gtk-4.1 openssl libappindicator-gtk3 l
 git clone https://github.com/hasz2k/AI-transkrypt.git
 cd AI-transkrypt
 npm install
+./scripts/fetch-llama.sh   # llama-server sidecar for the AI assistant (Vulkan / Metal)
 npm run tauri dev
 ```
+
+`scripts/fetch-llama.sh` downloads the official llama.cpp release for your platform into `src-tauri/binaries/` and `src-tauri/resources/llama-libs/` (both git-ignored). It is required before `tauri dev` / `tauri build`.
 
 #### Production build
 
@@ -320,8 +323,11 @@ sudo pacman -S --needed base-devel webkit2gtk-4.1 openssl libappindicator-gtk3 l
 git clone https://github.com/hasz2k/AI-transkrypt.git
 cd AI-transkrypt
 npm install
+./scripts/fetch-llama.sh   # sidecar llama-server dla asystenta AI (Vulkan / Metal)
 npm run tauri dev
 ```
+
+`scripts/fetch-llama.sh` pobiera oficjalne wydanie llama.cpp dla Twojej platformy do `src-tauri/binaries/` i `src-tauri/resources/llama-libs/` (oba katalogi są w `.gitignore`). Trzeba go uruchomić przed `tauri dev` / `tauri build`.
 
 #### Budowanie paczki produkcyjnej
 
