@@ -4,7 +4,7 @@
 
 **Local, private desktop transcription for audio, video, system sound and microphone — no cloud, no uploads.**
 
-[![Version](https://img.shields.io/badge/version-0.2.0-orange.svg)](https://github.com/hasz2k/AI-transkrypt/releases)
+[![Version](https://img.shields.io/badge/version-0.2.1-orange.svg)](https://github.com/hasz2k/AI-transkrypt/releases)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20(Apple%20Silicon)-lightgrey.svg)](#-installation)
 [![PayPal](https://img.shields.io/badge/PayPal-Support%20the%20project-00457C?logo=paypal&logoColor=white)](https://paypal.me/hasz2k)
@@ -54,7 +54,7 @@ Most transcription tools send your recordings to someone else's server. AI Trans
 
 > Currently available for **Linux** and **macOS (Apple Silicon)**. Windows builds are planned for a future release.
 
-Download the latest release (**v0.2.0**) from **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**.
+Download the latest release (**v0.2.1**) from **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**.
 
 #### 🐧 Linux
 
@@ -71,7 +71,7 @@ Tested on CachyOS / Arch, Debian and Fedora.
 **Tarball (x86_64, any distro):**
 
 ```bash
-tar -xzf ai-transkrypt-0.2.0-linux-x86_64.tar.gz
+tar -xzf ai-transkrypt-0.2.1-linux-x86_64.tar.gz
 chmod +x ai-transkrypt
 ./ai-transkrypt
 ```
@@ -79,20 +79,20 @@ chmod +x ai-transkrypt
 **AppImage:**
 
 ```bash
-chmod +x ai-transkrypt_0.2.0_amd64.AppImage
-./ai-transkrypt_0.2.0_amd64.AppImage
+chmod +x ai-transkrypt_0.2.1_amd64.AppImage
+./ai-transkrypt_0.2.1_amd64.AppImage
 ```
 
 **Debian / Ubuntu:**
 
 ```bash
-sudo apt install ./ai-transkrypt_0.2.0_amd64.deb
+sudo apt install ./ai-transkrypt_0.2.1_amd64.deb
 ```
 
 **Fedora:**
 
 ```bash
-sudo dnf install ./ai-transkrypt-0.2.0-1.x86_64.rpm
+sudo dnf install ./ai-transkrypt-0.2.1-1.x86_64.rpm
 ```
 
 #### 🍎 macOS (Apple Silicon)
@@ -100,7 +100,7 @@ sudo dnf install ./ai-transkrypt-0.2.0-1.x86_64.rpm
 **Requirements:**
 - **macOS 13.0 (Ventura)** or later on **Apple Silicon (`arm64` — M1 / M2 / M3 / M4)**
 
-Download `ai-transkrypt_0.2.0_aarch64.dmg` from **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**, drag **ai-transkrypt.app** to `/Applications`, and run:
+Download `ai-transkrypt_0.2.1_aarch64.dmg` from **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**, drag **ai-transkrypt.app** to `/Applications`, and run:
 
 ```bash
 xattr -cr /Applications/ai-transkrypt.app
@@ -235,7 +235,7 @@ Większość narzędzi do transkrypcji wysyła nagrania na cudzy serwer. AI Tran
 
 > Obecnie dostępne dla systemów **Linux** oraz **macOS (Apple Silicon)**. Wersja na Windows jest planowana w jednym z kolejnych wydań.
 
-Pobierz najnowsze wydanie (**v0.2.0**) z zakładki **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**.
+Pobierz najnowsze wydanie (**v0.2.1**) z zakładki **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**.
 
 #### 🐧 Linux
 
@@ -252,7 +252,7 @@ Testowane na CachyOS / Arch, Debianie i Fedorze.
 **Archiwum (x86_64, dowolna dystrybucja):**
 
 ```bash
-tar -xzf ai-transkrypt-0.2.0-linux-x86_64.tar.gz
+tar -xzf ai-transkrypt-0.2.1-linux-x86_64.tar.gz
 chmod +x ai-transkrypt
 ./ai-transkrypt
 ```
@@ -260,20 +260,20 @@ chmod +x ai-transkrypt
 **AppImage:**
 
 ```bash
-chmod +x ai-transkrypt_0.2.0_amd64.AppImage
-./ai-transkrypt_0.2.0_amd64.AppImage
+chmod +x ai-transkrypt_0.2.1_amd64.AppImage
+./ai-transkrypt_0.2.1_amd64.AppImage
 ```
 
 **Debian / Ubuntu:**
 
 ```bash
-sudo apt install ./ai-transkrypt_0.2.0_amd64.deb
+sudo apt install ./ai-transkrypt_0.2.1_amd64.deb
 ```
 
 **Fedora:**
 
 ```bash
-sudo dnf install ./ai-transkrypt-0.2.0-1.x86_64.rpm
+sudo dnf install ./ai-transkrypt-0.2.1-1.x86_64.rpm
 ```
 
 #### 🍎 macOS (Apple Silicon)
@@ -281,7 +281,7 @@ sudo dnf install ./ai-transkrypt-0.2.0-1.x86_64.rpm
 **Wymagania:**
 - **macOS 13.0 (Ventura)** lub nowszy na **Apple Silicon (`arm64` — M1 / M2 / M3 / M4)**
 
-Pobierz plik `ai-transkrypt_0.2.0_aarch64.dmg` z zakładki **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**, przeciągnij **ai-transkrypt.app** do `/Applications`, a następnie usuń flagę kwarantanny Gatekeepera w Terminalu:
+Pobierz plik `ai-transkrypt_0.2.1_aarch64.dmg` z zakładki **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**, przeciągnij **ai-transkrypt.app** do `/Applications`, a następnie usuń flagę kwarantanny Gatekeepera w Terminalu:
 
 ```bash
 xattr -cr /Applications/ai-transkrypt.app

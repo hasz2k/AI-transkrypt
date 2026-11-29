@@ -1,51 +1,97 @@
 use anyhow::{anyhow, Result};
 use futures_util::StreamExt;
 use serde::Serialize;
-use std::io::Write;
-use std::path::PathBuf;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
+
+/// Plik GGML Whispera zaczyna się od GGML_FILE_MAGIC (0x67676d6c) zapisanego little-endian.
+const GGML_MAGIC_BYTES: [u8; 4] = *b"lmgg";
+
+const MODEL_BASE_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 
 pub struct ModelSpec {
     pub id: &'static str,
     pub name: &'static str,
     pub filename: &'static str,
-    pub url: &'static str,
-    pub approx_size_mb: u64,
+    /// Dokładny rozmiar pliku w bajtach (metadane LFS z Hugging Face).
+    pub size_bytes: u64,
+    /// SHA-256 pliku (oid LFS z Hugging Face).
+    pub sha256: &'static str,
+}
+
+impl ModelSpec {
+    pub fn url(&self) -> String {
+        format!("{MODEL_BASE_URL}/{}", self.filename)
+    }
+
+    pub fn approx_size_mb(&self) -> u64 {
+        self.size_bytes / (1024 * 1024)
+    }
 }
 
 pub const AVAILABLE_MODELS: &[ModelSpec] = &[
     ModelSpec {
+        id: "tiny",
+        name: "Whisper Tiny",
+        filename: "ggml-tiny.bin",
+        size_bytes: 77_691_713,
+        sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+    },
+    ModelSpec {
         id: "base",
         name: "Whisper Base",
         filename: "ggml-base.bin",
-        url: "https://huggingface.co",
-        approx_size_mb: 142,
+        size_bytes: 147_951_465,
+        sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
     },
-ModelSpec {
-    id: "small",
-    name: "Whisper Small",
-    filename: "ggml-small.bin",
-    url: "https://huggingface.co",
-    approx_size_mb: 466,
-},
-ModelSpec {
-    id: "medium",
-    name: "Whisper Medium",
-    filename: "ggml-medium.bin",
-    url: "https://huggingface.co",
-    approx_size_mb: 1464,
-},
-ModelSpec {
-    id: "large-v3-turbo",
-    name: "Whisper Large v3 Turbo",
-    filename: "ggml-large-v3-turbo.bin",
-    url: "https://huggingface.co",
-    approx_size_mb: 1549,
-},
+    ModelSpec {
+        id: "small",
+        name: "Whisper Small",
+        filename: "ggml-small.bin",
+        size_bytes: 487_601_967,
+        sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+    },
+    ModelSpec {
+        id: "medium",
+        name: "Whisper Medium",
+        filename: "ggml-medium.bin",
+        size_bytes: 1_533_763_059,
+        sha256: "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
+    },
+    ModelSpec {
+        id: "large-v3-turbo",
+        name: "Whisper Large v3 Turbo",
+        filename: "ggml-large-v3-turbo.bin",
+        size_bytes: 1_624_555_275,
+        sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+    },
 ];
 
 pub fn find_model_spec(model_id: &str) -> Option<&'static ModelSpec> {
     AVAILABLE_MODELS.iter().find(|m| m.id == model_id)
+}
+
+/// Szybka walidacja zainstalowanego modelu: dokładny rozmiar + nagłówek GGML.
+/// Odrzuca m.in. strony HTML zapisane jako `.bin` przez wadliwe pobieranie w v0.2.0.
+pub fn is_model_file_valid(path: &Path, spec: &ModelSpec) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() != spec.size_bytes {
+        return false;
+    }
+    has_ggml_magic(path)
+}
+
+fn has_ggml_magic(path: &Path) -> bool {
+    let mut magic = [0u8; 4];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .map(|_| magic == GGML_MAGIC_BYTES)
+        .unwrap_or(false)
 }
 
 #[derive(Clone, Serialize)]
@@ -66,11 +112,11 @@ pub struct ModelProgressPayload {
     pub percent: u8,
 }
 
-fn models_dir(app: &AppHandle) -> Result<PathBuf> {
+pub fn models_dir(app: &AppHandle) -> Result<PathBuf> {
     let app_data = app
-    .path()
-    .app_data_dir()
-    .map_err(|e| anyhow!("Brak app_data_dir: {e}"))?;
+        .path()
+        .app_data_dir()
+        .map_err(|e| anyhow!("Brak app_data_dir: {e}"))?;
     Ok(app_data.join("models"))
 }
 
@@ -82,22 +128,22 @@ pub async fn list_models(app: AppHandle) -> Result<Vec<ModelInfo>, String> {
 async fn list_models_inner(app: AppHandle) -> Result<Vec<ModelInfo>> {
     let dir = models_dir(&app)?;
     let list = AVAILABLE_MODELS
-    .iter()
-    .map(|spec| {
-        let path = dir.join(spec.filename);
-        let meta = std::fs::metadata(&path).ok();
-        let installed = meta.as_ref().map(|m| m.len() > 0).unwrap_or(false);
-        let installed_size_mb = meta.map(|m| m.len() / (1024 * 1024));
-        ModelInfo {
-            id: spec.id.to_string(),
-         name: spec.name.to_string(),
-         filename: spec.filename.to_string(),
-         approx_size_mb: spec.approx_size_mb,
-         installed,
-         installed_size_mb,
-        }
-    })
-    .collect();
+        .iter()
+        .map(|spec| {
+            let path = dir.join(spec.filename);
+            let installed_size_mb = std::fs::metadata(&path)
+                .ok()
+                .map(|m| m.len() / (1024 * 1024));
+            ModelInfo {
+                id: spec.id.to_string(),
+                name: spec.name.to_string(),
+                filename: spec.filename.to_string(),
+                approx_size_mb: spec.approx_size_mb(),
+                installed: is_model_file_valid(&path, spec),
+                installed_size_mb,
+            }
+        })
+        .collect();
     Ok(list)
 }
 
@@ -111,103 +157,213 @@ pub async fn check_model(app: AppHandle) -> Result<bool, String> {
 pub async fn download_model(app: AppHandle, model_id: Option<String>) -> Result<String, String> {
     let id = model_id.unwrap_or_else(|| "small".to_string());
     download_model_inner(app, &id)
-    .await
-    .map_err(|e| e.to_string())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 async fn download_model_inner(app: AppHandle, model_id: &str) -> Result<String> {
     let spec = find_model_spec(model_id)
-    .ok_or_else(|| anyhow!("Nieznany identyfikator modelu: {model_id}"))?;
+        .ok_or_else(|| anyhow!("Nieznany identyfikator modelu: {model_id}"))?;
 
     let dir = models_dir(&app)?;
     std::fs::create_dir_all(&dir)
-    .map_err(|e| anyhow!("Nie można utworzyć katalogu models: {e}"))?;
+        .map_err(|e| anyhow!("Nie można utworzyć katalogu models: {e}"))?;
 
     let model_path = dir.join(spec.filename);
     let tmp_path = dir.join(format!("{}.part", spec.filename));
 
-    let res = download_to_part(&app, spec, &tmp_path).await;
-    if let Err(e) = res {
+    if let Err(e) = download_to_part(&app, spec, &tmp_path).await {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(e);
     }
-    let total = res.unwrap();
 
+    // Zastępuje także uszkodzony plik pozostawiony przez v0.2.0.
     std::fs::rename(&tmp_path, &model_path)
-    .map_err(|e| anyhow!("Nie można przenieść modelu: {e}"))?;
+        .map_err(|e| anyhow!("Nie można przenieść modelu: {e}"))?;
 
     let _ = app.emit(
         "model-download-progress",
         ModelProgressPayload {
             model_id: spec.id.to_string(),
-                     downloaded: total,
-                     total,
-                     percent: 100,
+            downloaded: spec.size_bytes,
+            total: spec.size_bytes,
+            percent: 100,
         },
     );
 
     Ok(model_path.display().to_string())
 }
 
-async fn download_to_part(app: &AppHandle, spec: &ModelSpec, tmp_path: &PathBuf) -> Result<u64> {
-    let client = reqwest::Client::new();
+async fn download_to_part(app: &AppHandle, spec: &ModelSpec, tmp_path: &Path) -> Result<()> {
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("ai-transkrypt/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| anyhow!("Nie można utworzyć klienta HTTP: {e}"))?;
+
     let resp = client
-    .get(spec.url)
-    .send()
-    .await
-    .map_err(|e| anyhow!("Błąd pobierania: {e}"))?;
+        .get(spec.url())
+        .send()
+        .await
+        .map_err(|e| anyhow!("Błąd pobierania: {e}"))?;
 
     if !resp.status().is_success() {
         return Err(anyhow!("Serwer zwrócił błąd: {}", resp.status()));
     }
 
-    let fallback_total = spec.approx_size_mb * 1024 * 1024;
-    let total = resp.content_length().unwrap_or(fallback_total);
+    if let Some(len) = resp.content_length() {
+        if len != spec.size_bytes {
+            return Err(anyhow!(
+                "Nieoczekiwany rozmiar modelu {} z serwera: {} B (oczekiwano {} B)",
+                spec.filename,
+                len,
+                spec.size_bytes
+            ));
+        }
+    }
+
+    let total = spec.size_bytes;
     let mut downloaded: u64 = 0;
+    let mut hasher = Sha256::new();
+    let mut last_percent: Option<u8> = None;
     let mut stream = resp.bytes_stream();
     let mut file = std::fs::File::create(tmp_path)
-    .map_err(|e| anyhow!("Nie można utworzyć pliku tymczasowego: {e}"))?;
+        .map_err(|e| anyhow!("Nie można utworzyć pliku tymczasowego: {e}"))?;
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| anyhow!("Błąd strumienia: {e}"))?;
-        file.write_all(&chunk)
-        .map_err(|e| anyhow!("Błąd zapisu: {e}"))?;
         downloaded += chunk.len() as u64;
-        let percent = if total > 0 {
-            ((downloaded as f64 / total as f64) * 100.0).min(100.0) as u8
-        } else {
-            0
-        };
-        let _ = app.emit(
-            "model-download-progress",
-            ModelProgressPayload {
-                model_id: spec.id.to_string(),
-                         downloaded,
-                         total,
-                         percent,
-            },
-        );
+        if downloaded > total {
+            return Err(anyhow!(
+                "Pobrany plik {} jest większy niż oczekiwano ({} B)",
+                spec.filename,
+                total
+            ));
+        }
+        hasher.update(&chunk);
+        file.write_all(&chunk)
+            .map_err(|e| anyhow!("Błąd zapisu: {e}"))?;
+
+        let percent = ((downloaded as f64 / total as f64) * 100.0).min(100.0) as u8;
+        if last_percent != Some(percent) {
+            last_percent = Some(percent);
+            let _ = app.emit(
+                "model-download-progress",
+                ModelProgressPayload {
+                    model_id: spec.id.to_string(),
+                    downloaded,
+                    total,
+                    percent,
+                },
+            );
+        }
     }
 
     file.flush().map_err(|e| anyhow!("Błąd flush: {e}"))?;
-    Ok(total)
+    file.sync_all().map_err(|e| anyhow!("Błąd sync: {e}"))?;
+    drop(file);
+
+    if downloaded != total {
+        return Err(anyhow!(
+            "Pobieranie {} przerwane: {} z {} B",
+            spec.filename,
+            downloaded,
+            total
+        ));
+    }
+
+    let digest = format!("{:x}", hasher.finalize());
+    if digest != spec.sha256 {
+        return Err(anyhow!(
+            "Suma kontrolna SHA-256 modelu {} się nie zgadza (plik uszkodzony lub podmieniony)",
+            spec.filename
+        ));
+    }
+
+    if !has_ggml_magic(tmp_path) {
+        return Err(anyhow!(
+            "Pobrany plik {} nie jest modelem GGML",
+            spec.filename
+        ));
+    }
+
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn delete_model(app: AppHandle, model_id: String) -> Result<(), String> {
     delete_model_inner(app, &model_id)
-    .await
-    .map_err(|e| e.to_string())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 async fn delete_model_inner(app: AppHandle, model_id: &str) -> Result<()> {
     let spec = find_model_spec(model_id)
-    .ok_or_else(|| anyhow!("Nieznany identyfikator modelu: {model_id}"))?;
+        .ok_or_else(|| anyhow!("Nieznany identyfikator modelu: {model_id}"))?;
     let dir = models_dir(&app)?;
     let target = dir.join(spec.filename);
     if target.exists() {
         std::fs::remove_file(&target)
-        .map_err(|e| anyhow!("Nie można usunąć pliku modelu: {e}"))?;
+            .map_err(|e| anyhow!("Nie można usunąć pliku modelu: {e}"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_ids_and_filenames_are_unique() {
+        for (i, a) in AVAILABLE_MODELS.iter().enumerate() {
+            for b in &AVAILABLE_MODELS[i + 1..] {
+                assert_ne!(a.id, b.id);
+                assert_ne!(a.filename, b.filename);
+            }
+        }
+    }
+
+    #[test]
+    fn readme_models_are_available() {
+        for id in ["tiny", "base", "small", "medium", "large-v3-turbo"] {
+            assert!(find_model_spec(id).is_some(), "brak modelu {id}");
+        }
+    }
+
+    #[test]
+    fn urls_point_to_model_files() {
+        for spec in AVAILABLE_MODELS {
+            let url = spec.url();
+            assert!(url.starts_with("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"));
+            assert!(url.ends_with(spec.filename));
+        }
+    }
+
+    #[test]
+    fn sha256_values_are_well_formed() {
+        for spec in AVAILABLE_MODELS {
+            assert_eq!(spec.sha256.len(), 64, "{}", spec.id);
+            assert!(spec.sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        }
+    }
+
+    #[test]
+    fn validation_rejects_html_and_wrong_size() {
+        let dir = std::env::temp_dir().join(format!("ai-transkrypt-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = find_model_spec("tiny").unwrap();
+
+        let html = dir.join("html.bin");
+        std::fs::write(&html, b"<!doctype html><html>Hugging Face</html>").unwrap();
+        assert!(!is_model_file_valid(&html, spec));
+
+        let short = dir.join("short.bin");
+        std::fs::write(&short, b"lmgg\0\0\0\0").unwrap();
+        assert!(has_ggml_magic(&short));
+        assert!(!is_model_file_valid(&short, spec));
+
+        assert!(!is_model_file_valid(&dir.join("missing.bin"), spec));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

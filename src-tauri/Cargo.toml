@@ -1,6 +1,6 @@
 [package]
 name = "ai-transkrypt"
-version = "0.2.0"
+version = "0.2.1"
 description = "A Tauri App"
 authors = ["Mateusz Iżycki <Hasz2k>"]
 edition = "2024"
@@ -30,6 +30,7 @@ printpdf = "0.12.14"
 rubato = "0.15"
 futures-util = "0.3.34"
 reqwest = { version = "0.13.5", features = ["stream", "rustls"] }
+sha2 = "0.10"
 libc = "0.2.191"
 
 [target.'cfg(target_os = "linux")'.dependencies]

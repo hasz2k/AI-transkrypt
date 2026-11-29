@@ -1,5 +1,5 @@
 use crate::audio::decode::decode_to_16k_mono;
-use crate::commands::model::{find_model_spec, AVAILABLE_MODELS};
+use crate::commands::model::{find_model_spec, is_model_file_valid, models_dir, AVAILABLE_MODELS};
 use crate::AppState;
 use anyhow::{anyhow, Result};
 use std::ffi::c_void;
@@ -68,12 +68,8 @@ async fn transcribe_inner(
     let cancel_flag = app.state::<AppState>().cancel_flag.clone();
     cancel_flag.store(false, Ordering::Relaxed);
 
-    // Ścieżka do wybranego modelu w app_data_dir (z fallbackiem na pierwszy zainstalowany)
-    let app_data = app
-    .path()
-    .app_data_dir()
-    .map_err(|e| anyhow!("Brak app_data_dir: {e}"))?;
-    let models_dir = app_data.join("models");
+    // Ścieżka do wybranego modelu w app_data_dir (z fallbackiem na pierwszy poprawny model)
+    let models_dir = models_dir(&app)?;
 
     let requested_spec = model_id
     .as_deref()
@@ -81,21 +77,17 @@ async fn transcribe_inner(
     .or_else(|| find_model_spec("small"))
     .unwrap();
 
-    let preferred_path = models_dir.join(requested_spec.filename);
-    let model_path = if preferred_path.exists() {
-        preferred_path
-    } else {
-        AVAILABLE_MODELS
-        .iter()
-        .map(|m| models_dir.join(m.filename))
-        .find(|p| p.exists())
-        .ok_or_else(|| {
-            anyhow!(
-                "Brak zainstalowanego modelu Whisper w {}. Pobierz model w ustawieniach aplikacji.",
-                models_dir.display()
-            )
-        })?
-    };
+    let model_path = std::iter::once(requested_spec)
+    .chain(AVAILABLE_MODELS.iter())
+    .map(|spec| (models_dir.join(spec.filename), spec))
+    .find(|(path, spec)| is_model_file_valid(path, spec))
+    .map(|(path, _)| path)
+    .ok_or_else(|| {
+        anyhow!(
+            "Brak poprawnego modelu Whisper w {}. Pobierz model ponownie w menedżerze modeli.",
+            models_dir.display()
+        )
+    })?;
 
     // Dekodowanie audio (blokujące – przenieś do spawn_blocking)
     let app_clone = app.clone();
