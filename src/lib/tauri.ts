@@ -1,4 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+
+/**
+ * Zapis do schowka po stronie natywnej. WebKit na macOS odrzuca
+ * navigator.clipboard, gdy od kliknięcia minęło za dużo czasu
+ * (np. po wolnym get_diagnostic_logs), więc nie polegamy na API przeglądarki.
+ */
+export async function copyToClipboard(text: string): Promise<void> {
+  try {
+    await writeText(text);
+  } catch {
+    await navigator.clipboard.writeText(text);
+  }
+}
 
 export type WhisperModelInfo = {
   id: string;

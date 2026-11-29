@@ -1,33 +1,10 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useState } from "react";
-import { getDiagnosticLogs } from "../lib/tauri";
+import { copyToClipboard, getDiagnosticLogs } from "../lib/tauri";
 
 interface TesterToolsProps {
   lang: "pl" | "en";
-}
-
-async function copyTextSafe(text: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return;
-  } catch {
-    // Fallback dla WebKitGTK / Wayland po wywołaniu async
-  }
-
-  const textarea = document.createElement("textarea");
-  textarea.value = text;
-  textarea.style.position = "fixed";
-  textarea.style.opacity = "0";
-  document.body.appendChild(textarea);
-  textarea.focus();
-  textarea.select();
-  const ok = document.execCommand("copy");
-  document.body.removeChild(textarea);
-
-  if (!ok) {
-    throw new Error("Nie udało się zapisać do schowka");
-  }
 }
 
 export function TesterTools({ lang }: TesterToolsProps) {
@@ -41,7 +18,7 @@ export function TesterTools({ lang }: TesterToolsProps) {
   async function handleCopyLogs() {
     try {
       const report = await getDiagnosticLogs();
-      await copyTextSafe(report);
+      await copyToClipboard(report);
       setStatus("copied");
       setTimeout(() => setStatus("idle"), 2500);
     } catch (e) {

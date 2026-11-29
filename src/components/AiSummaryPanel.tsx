@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   activeLlmLabel,
   cancelSummary,
+  copyToClipboard,
   exportTxt,
   LlmBackendStatus,
   SummaryChunkPayload,
@@ -176,7 +177,7 @@ export function AiSummaryPanel({
 
   async function handleCopy() {
     try {
-      await navigator.clipboard.writeText(output);
+      await copyToClipboard(output);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch (e: any) {
