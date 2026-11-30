@@ -10,7 +10,10 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
-use crate::commands::model::resolve_installed_llm;
+use crate::commands::model::{
+    is_model_file_valid, models_dir, resolve_installed_llm, ModelSpec, AVAILABLE_LLM_MODELS,
+};
+use crate::commands::system::{assess_fit, system_info, Fit};
 
 const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
 /// Nazwa sidecara (`externalBin` w tauri.conf.json). Unikalna, bo Tauri instaluje
@@ -139,9 +142,17 @@ struct OllamaTagsResponse {
 #[derive(Deserialize)]
 struct OllamaTagItem {
     name: String,
+    /// Rozmiar wag w bajtach.
+    #[serde(default)]
+    size: u64,
 }
 
-pub(crate) async fn detect_ollama_model() -> Option<String> {
+/// Prefiks identyfikatora modelu z Ollamy w wyborze użytkownika (`ollama:qwen2.5:7b`).
+/// Identyfikatory bez prefiksu to modele GGUF z katalogu aplikacji.
+pub(crate) const OLLAMA_ID_PREFIX: &str = "ollama:";
+
+/// Modele zainstalowane w Ollamie albo `None`, gdy Ollama nie działa.
+async fn ollama_tags() -> Option<Vec<OllamaTagItem>> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(450))
         .build()
@@ -155,23 +166,27 @@ pub(crate) async fn detect_ollama_model() -> Option<String> {
         return None;
     }
     let tags: OllamaTagsResponse = resp.json().await.ok()?;
-    let names: Vec<String> = tags.models.into_iter().map(|m| m.name).collect();
+    Some(tags.models)
+}
+
+pub(crate) async fn detect_ollama_model() -> Option<String> {
+    let names: Vec<String> = ollama_tags().await?.into_iter().map(|m| m.name).collect();
     pick_ollama_model(&names)
 }
 
-/// Wybiera lokalny model czatowy. Pomija modele chmurowe Ollamy (transkrypcja
-/// nie może opuścić komputera) oraz modele do kodu / embeddingów.
-fn pick_ollama_model(names: &[String]) -> Option<String> {
+/// Modele chmurowe Ollamy (transkrypcja nie może opuścić komputera) oraz
+/// modele do kodu / embeddingów nie nadają się do streszczeń.
+fn is_usable_ollama_model(name: &str) -> bool {
     const EXCLUDED: [&str; 4] = ["cloud", "coder", "embed", "code"];
+    let lower = name.to_lowercase();
+    !EXCLUDED.iter().any(|x| lower.contains(x))
+}
+
+/// Wybiera lokalny model czatowy, gdy użytkownik nie wybrał żadnego.
+fn pick_ollama_model(names: &[String]) -> Option<String> {
     const PREFERRED: [&str; 6] = ["bielik", "qwen2.5", "qwen3", "gemma", "llama3", "mistral"];
 
-    let usable: Vec<&String> = names
-        .iter()
-        .filter(|n| {
-            let lower = n.to_lowercase();
-            !EXCLUDED.iter().any(|x| lower.contains(x))
-        })
-        .collect();
+    let usable: Vec<&String> = names.iter().filter(|n| is_usable_ollama_model(n)).collect();
 
     PREFERRED
         .iter()
@@ -204,6 +219,15 @@ mod tests {
     }
 
     #[test]
+    fn ollama_memory_estimate_matches_measurements() {
+        let gib = 1024.0 * 1024.0 * 1024.0;
+        let bielik = super::ollama_memory_gb((6.7 * gib) as u64);
+        let qwen = super::ollama_memory_gb((4.7 * gib) as u64);
+        assert!((8.6..=9.6).contains(&bielik), "{bielik}");
+        assert!((5.3..=6.6).contains(&qwen), "{qwen}");
+    }
+
+    #[test]
     fn never_picks_cloud_or_coder_only() {
         assert_eq!(pick_ollama_model(&names(&["gemma4:cloud", "qwen2.5-coder:7b"])), None);
         assert_eq!(
@@ -213,30 +237,105 @@ mod tests {
     }
 }
 
+/// Model, którego faktycznie użyjemy.
+enum BackendChoice {
+    Ollama(String),
+    Gguf(PathBuf, &'static ModelSpec),
+}
+
+/// Wybór użytkownika ma pierwszeństwo. Gdy wybranego modelu nie ma (Ollama
+/// wyłączona, plik usunięty) albo niczego nie wybrano — automat: Ollama, potem GGUF.
+fn choose_backend(
+    app: &AppHandle,
+    preferred: Option<&str>,
+    ollama: Option<&[OllamaTagItem]>,
+) -> Option<BackendChoice> {
+    let ollama_names: Vec<String> = ollama
+        .unwrap_or_default()
+        .iter()
+        .map(|m| m.name.clone())
+        .collect();
+
+    if let Some(id) = preferred {
+        if let Some(name) = id.strip_prefix(OLLAMA_ID_PREFIX) {
+            if ollama_names.iter().any(|n| n == name) {
+                return Some(BackendChoice::Ollama(name.to_string()));
+            }
+        } else if let Some(spec) = AVAILABLE_LLM_MODELS.iter().find(|m| m.id == id) {
+            if let Ok(dir) = models_dir(app) {
+                let path = dir.join(spec.filename);
+                if is_model_file_valid(&path, spec) {
+                    return Some(BackendChoice::Gguf(path, spec));
+                }
+            }
+        }
+    }
+
+    if let Some(name) = pick_ollama_model(&ollama_names) {
+        return Some(BackendChoice::Ollama(name));
+    }
+    resolve_installed_llm(app, None)
+        .ok()
+        .map(|(path, spec)| BackendChoice::Gguf(path, spec))
+}
+
 #[tauri::command]
 pub async fn check_llm_backend(
     app: AppHandle,
     preferred_llm_id: Option<String>,
 ) -> Result<LlmBackendStatus, String> {
-    let ollama_model = detect_ollama_model().await;
-    let sidecar_model_name = resolve_installed_llm(&app, preferred_llm_id.as_deref())
-        .ok()
-        .map(|(_, spec)| spec.name.to_string());
-    // Ta sama kolejność co w summarize_inner: Ollama ma pierwszeństwo.
-    let active_backend = if ollama_model.is_some() {
-        Some("ollama".to_string())
-    } else if sidecar_model_name.is_some() {
-        Some("llama.cpp".to_string())
-    } else {
-        None
+    let tags = ollama_tags().await;
+    let choice = choose_backend(&app, preferred_llm_id.as_deref(), tags.as_deref());
+    let (ollama_model, sidecar_model_name, active_backend) = match &choice {
+        Some(BackendChoice::Ollama(name)) => (Some(name.clone()), None, Some("ollama")),
+        Some(BackendChoice::Gguf(_, spec)) => (None, Some(spec.name.to_string()), Some("llama.cpp")),
+        None => (None, None, None),
     };
     Ok(LlmBackendStatus {
-        ollama_running: ollama_model.is_some(),
+        ollama_running: tags.is_some(),
         ollama_model,
-        sidecar_model_ready: sidecar_model_name.is_some(),
+        sidecar_model_ready: resolve_installed_llm(&app, None).is_ok(),
         sidecar_model_name,
-        active_backend,
+        active_backend: active_backend.map(String::from),
     })
+}
+
+/// Model z Ollamy do wyboru w interfejsie.
+#[derive(Clone, Serialize)]
+pub struct OllamaModelInfo {
+    /// Identyfikator wyboru: `ollama:<nazwa>`.
+    pub id: String,
+    pub name: String,
+    pub size_gb: f32,
+    pub memory_gb: f32,
+    pub fit: Fit,
+}
+
+/// Pamięć modelu z Ollamy: wagi + KV cache i bufory. Zmierzone na RX 5500 XT
+/// przy num_ctx ~11k: Bielik 11B 6,7 GB → 9,2 GB, Qwen 2.5 7B 4,7 GB → 5,3 GB.
+fn ollama_memory_gb(size_bytes: u64) -> f32 {
+    let size_gb = size_bytes as f32 / (1024.0 * 1024.0 * 1024.0);
+    size_gb * 1.2 + 0.8
+}
+
+#[tauri::command]
+pub async fn list_ollama_models() -> Result<Vec<OllamaModelInfo>, String> {
+    let sys = system_info();
+    let models = ollama_tags().await.unwrap_or_default();
+    Ok(models
+        .into_iter()
+        .filter(|m| is_usable_ollama_model(&m.name) && m.size > 0)
+        .map(|m| {
+            let memory_gb = ollama_memory_gb(m.size);
+            OllamaModelInfo {
+                id: format!("{OLLAMA_ID_PREFIX}{}", m.name),
+                size_gb: m.size as f32 / (1024.0 * 1024.0 * 1024.0),
+                memory_gb,
+                fit: assess_fit(memory_gb, &sys),
+                name: m.name,
+            }
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -375,9 +474,9 @@ pub async fn summarize_transcript(
 async fn spawn_sidecar(
     app: &AppHandle,
     cancel_flag: &AtomicBool,
-    preferred_llm_id: Option<&str>,
+    model_path: &std::path::Path,
+    spec: &ModelSpec,
 ) -> Result<(CommandChild, String, String)> {
-    let (model_path, spec) = resolve_installed_llm(app, preferred_llm_id)?;
     let model_path_str = model_path
         .to_str()
         .ok_or_else(|| anyhow!("Nieprawidłowa ścieżka UTF-8 do modelu LLM"))?
@@ -594,15 +693,23 @@ async fn summarize_inner(
 ) -> Result<String> {
     let mut sidecar_child: Option<CommandChild> = None;
 
-    let (backend, backend_label) = if let Some(ollama_model) = detect_ollama_model().await {
-        let label = format!("Ollama ({ollama_model})");
-        (LlmBackend::Ollama { model: ollama_model }, label)
-    } else {
-        let (child, url, name) =
-            spawn_sidecar(&run.app, &run.cancel_flag, preferred_llm_id.as_deref()).await?;
-        sidecar_child = Some(child);
-        let label = format!("llama.cpp ({name})");
-        (LlmBackend::OpenAi { base_url: url, model: name }, label)
+    let tags = ollama_tags().await;
+    let choice = choose_backend(&run.app, preferred_llm_id.as_deref(), tags.as_deref());
+    let (backend, backend_label) = match choice {
+        Some(BackendChoice::Ollama(ollama_model)) => {
+            let label = format!("Ollama ({ollama_model})");
+            (LlmBackend::Ollama { model: ollama_model }, label)
+        }
+        Some(BackendChoice::Gguf(path, spec)) => {
+            let (child, url, name) = spawn_sidecar(&run.app, &run.cancel_flag, &path, spec).await?;
+            sidecar_child = Some(child);
+            let label = format!("llama.cpp ({name})");
+            (LlmBackend::OpenAi { base_url: url, model: name }, label)
+        }
+        // Ten sam komunikat co przy braku modelu GGUF (zawiera ścieżkę katalogu).
+        None => return Err(resolve_installed_llm(&run.app, None).err().unwrap_or_else(|| {
+            anyhow!("Brak modelu AI. Pobierz model LLM albo uruchom Ollamę.")
+        })),
     };
 
     let result = run_pipeline(run, &backend, &backend_label, &mode, &language, &text).await;

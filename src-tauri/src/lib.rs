@@ -42,6 +42,8 @@ pub fn run() {
             commands::summarize::check_llm_backend,
             commands::summarize::summarize_transcript,
             commands::summarize::cancel_summary,
+            commands::summarize::list_ollama_models,
+            commands::system::get_system_info,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

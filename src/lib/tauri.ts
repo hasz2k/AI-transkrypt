@@ -21,7 +21,40 @@ export type WhisperModelInfo = {
   approx_size_mb: number;
   installed: boolean;
   installed_size_mb: number | null;
+  /** Szacowana pamięć w trakcie pracy (GB). */
+  memory_gb: number;
+  fit: Fit;
 };
+
+/** Czy model zmieści się w tym komputerze (szacunek z backendu). */
+export type Fit = "ok" | "tight" | "insufficient" | "unknown";
+
+export type SystemInfo = {
+  ram_gb: number;
+  gpu_vram_gb: number | null;
+  /** Apple Silicon: GPU dzieli pamięć z CPU. */
+  unified_memory: boolean;
+};
+
+export async function getSystemInfo(): Promise<SystemInfo> {
+  return invoke<SystemInfo>("get_system_info");
+}
+
+/** Prefiks wyboru modelu z Ollamy (reszta identyfikatorów to modele GGUF). */
+export const OLLAMA_ID_PREFIX = "ollama:";
+
+export type OllamaModelInfo = {
+  /** `ollama:<nazwa>` — tak zapisujemy wybór użytkownika. */
+  id: string;
+  name: string;
+  size_gb: number;
+  memory_gb: number;
+  fit: Fit;
+};
+
+export async function listOllamaModels(): Promise<OllamaModelInfo[]> {
+  return invoke<OllamaModelInfo[]>("list_ollama_models");
+}
 
 export type TranscriptSegment = {
   start_ms: number;
@@ -123,7 +156,7 @@ export type LlmBackendStatus = {
   ollama_model: string | null;
   sidecar_model_ready: boolean;
   sidecar_model_name: string | null;
-  /** Backend, który zostanie użyty: Ollama ma pierwszeństwo przed llama.cpp. */
+  /** Backend, który zostanie użyty: wybór użytkownika, a bez niego Ollama przed llama.cpp. */
   active_backend: "ollama" | "llama.cpp" | null;
 };
 
