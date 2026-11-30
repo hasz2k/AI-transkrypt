@@ -25,7 +25,8 @@ const SIDECAR_STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
 const CHARS_PER_TOKEN: usize = 2;
 /// Maksymalny rozmiar jednej części transkrypcji (w szacowanych tokenach).
 const CHUNK_TOKENS: usize = 5_000;
-/// Zapas kontekstu na prompt systemowy i odpowiedź modelu.
+/// Zapas kontekstu na odpowiedź modelu (streszczenie, notatki, lista zadań).
+/// Redakcja („cleanup”) zwraca tyle tekstu, ile dostała — patrz `output_reserve`.
 const OUTPUT_RESERVE_TOKENS: usize = 2_048;
 /// Górny limit num_ctx dla Ollamy (VRAM na KV cache).
 const MAX_CTX_TOKENS: usize = 16_384;
@@ -465,9 +466,19 @@ fn estimate_tokens(text: &str) -> usize {
     text.chars().count().div_ceil(CHARS_PER_TOKEN)
 }
 
-/// num_ctx dopasowany do promptu, zaokrąglony w górę do 1024.
-fn ctx_for(prompt_tokens: usize) -> usize {
-    let needed = prompt_tokens + OUTPUT_RESERVE_TOKENS;
+/// Ile tokenów zostawić na odpowiedź. Redakcja przepisuje cały fragment, więc
+/// potrzebuje tyle, ile wejście — przy stałych 2048 Ollama ucinała jej wynik.
+fn output_reserve(mode: &str, user: &str) -> usize {
+    if mode == "cleanup" {
+        estimate_tokens(user).max(OUTPUT_RESERVE_TOKENS)
+    } else {
+        OUTPUT_RESERVE_TOKENS
+    }
+}
+
+/// num_ctx dopasowany do promptu i odpowiedzi, zaokrąglony w górę do 1024.
+fn ctx_for(prompt_tokens: usize, output_tokens: usize) -> usize {
+    let needed = prompt_tokens + output_tokens;
     needed.div_ceil(1024).saturating_mul(1024).clamp(4096, MAX_CTX_TOKENS)
 }
 
@@ -585,7 +596,8 @@ async fn run_pipeline(
     let total = chunks.len();
 
     if total <= 1 {
-        return chat(run, backend, backend_label, system, text, true).await;
+        let reserve = output_reserve(mode, text);
+        return chat(run, backend, backend_label, system, text, reserve, true).await;
     }
 
     if mode == "cleanup" {
@@ -597,7 +609,8 @@ async fn run_pipeline(
                 out.push_str("\n\n");
                 run.emit_chunk("\n\n", false, backend_label);
             }
-            let part = chat(run, backend, backend_label, system, chunk, true).await?;
+            let reserve = output_reserve(mode, chunk);
+            let part = chat(run, backend, backend_label, system, chunk, reserve, true).await?;
             out.push_str(part.trim());
         }
         return Ok(out);
@@ -607,13 +620,14 @@ async fn run_pipeline(
     for (i, chunk) in chunks.iter().enumerate() {
         run.emit_progress("chunk", i + 1, total);
         let prompt = chunk_prompt(mode, is_pl, i + 1, total);
-        let note = chat(run, backend, backend_label, &prompt, chunk, false).await?;
+        let note =
+            chat(run, backend, backend_label, &prompt, chunk, OUTPUT_RESERVE_TOKENS, false).await?;
         notes.push(format!("### {} {}/{}\n{}", if is_pl { "Fragment" } else { "Part" }, i + 1, total, note.trim()));
     }
 
     run.emit_progress("combine", total, total);
     let combined = format!("{}{}", combine_intro(is_pl, total), notes.join("\n\n"));
-    chat(run, backend, backend_label, system, &combined, true).await
+    chat(run, backend, backend_label, system, &combined, OUTPUT_RESERVE_TOKENS, true).await
 }
 
 /// Jedno żądanie czatu ze strumieniowaniem. `emit` = wysyłaj fragmenty do UI.
@@ -623,6 +637,7 @@ async fn chat(
     backend_label: &str,
     system: &str,
     user: &str,
+    output_tokens: usize,
     emit: bool,
 ) -> Result<String> {
     if run.is_cancelled() {
@@ -635,7 +650,7 @@ async fn chat(
         .read_timeout(Duration::from_secs(600))
         .build()?;
 
-    let num_ctx = ctx_for(estimate_tokens(system) + estimate_tokens(user));
+    let num_ctx = ctx_for(estimate_tokens(system) + estimate_tokens(user), output_tokens);
     let messages = json!([
         { "role": "system", "content": system },
         { "role": "user", "content": user }
@@ -796,11 +811,25 @@ mod pipeline_tests {
 
     #[test]
     fn ctx_fits_prompt_and_is_bounded() {
-        assert_eq!(ctx_for(100), 4096);
-        assert!(ctx_for(5_200) >= 5_200 + OUTPUT_RESERVE_TOKENS);
-        assert_eq!(ctx_for(1_000_000), MAX_CTX_TOKENS);
+        assert_eq!(ctx_for(100, OUTPUT_RESERVE_TOKENS), 4096);
+        assert!(ctx_for(5_200, OUTPUT_RESERVE_TOKENS) >= 5_200 + OUTPUT_RESERVE_TOKENS);
+        assert_eq!(ctx_for(1_000_000, OUTPUT_RESERVE_TOKENS), MAX_CTX_TOKENS);
         // Jedna pełna część mieści się w kontekście sidecara.
-        assert!(ctx_for(CHUNK_TOKENS + 300) <= SIDECAR_CTX_TOKENS);
+        assert!(ctx_for(CHUNK_TOKENS + 300, OUTPUT_RESERVE_TOKENS) <= SIDECAR_CTX_TOKENS);
+    }
+
+    #[test]
+    fn cleanup_reserves_room_for_full_rewrite() {
+        let chunk = "słowo ".repeat(CHUNK_TOKENS * CHARS_PER_TOKEN / 6);
+        let input = estimate_tokens(&chunk);
+        let reserve = output_reserve("cleanup", &chunk);
+        assert!(reserve >= input, "redakcja musi zmieścić przepisany fragment");
+        assert_eq!(output_reserve("summary", &chunk), OUTPUT_RESERVE_TOKENS);
+        // Pełna część + jej przepisanie mieści się w Ollamie i w sidecarze.
+        let system = estimate_tokens(system_prompt_for_mode("cleanup", "pl"));
+        let ctx = ctx_for(system + input, reserve);
+        assert!(ctx >= system + input + reserve);
+        assert!(ctx <= SIDECAR_CTX_TOKENS && ctx <= MAX_CTX_TOKENS);
     }
 
     #[test]
