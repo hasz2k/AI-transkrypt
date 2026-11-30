@@ -535,6 +535,48 @@ fn chunk_prompt(mode: &str, is_pl: bool, idx: usize, total: usize) -> String {
     }
 }
 
+/// Prompt dla rundy pośredniej: kilka notatek → jedne krótsze notatki.
+fn merge_notes_prompt(is_pl: bool) -> &'static str {
+    if is_pl {
+        "Poniżej notatki z kilku kolejnych fragmentów jednej transkrypcji. Połącz je w jedne zwięzłe notatki \
+         w punktach Markdown. Zachowaj wszystkie istotne fakty, decyzje, terminy, zadania i nazwy własne. \
+         Nie wymyślaj faktów. Pisz po polsku."
+    } else {
+        "Below are notes from several consecutive parts of one transcript. Merge them into one concise set of \
+         Markdown bullet notes. Keep all key facts, decisions, deadlines, action items and proper nouns. \
+         Do not invent facts."
+    }
+}
+
+const NOTES_SEPARATOR: &str = "\n\n";
+
+/// Dzieli notatki (zachowując kolejność) na grupy, których sklejona długość
+/// mieści się w `max_chars`. Notatka dłuższa niż limit trafia do grupy sama.
+fn group_notes(notes: &[String], max_chars: usize) -> Vec<Vec<String>> {
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    let mut current_len = 0usize;
+    for note in notes {
+        let len = note.chars().count();
+        let extra = if current.is_empty() { len } else { NOTES_SEPARATOR.len() + len };
+        if !current.is_empty() && current_len + extra > max_chars {
+            groups.push(std::mem::take(&mut current));
+            current_len = 0;
+        }
+        current_len += if current.is_empty() { len } else { NOTES_SEPARATOR.len() + len };
+        current.push(note.clone());
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    groups
+}
+
+fn joined_chars(notes: &[String]) -> usize {
+    notes.iter().map(|n| n.chars().count()).sum::<usize>()
+        + NOTES_SEPARATOR.len() * notes.len().saturating_sub(1)
+}
+
 fn combine_intro(is_pl: bool, total: usize) -> String {
     if is_pl {
         format!("Poniżej notatki z {total} kolejnych fragmentów jednej transkrypcji. Na ich podstawie wykonaj zadanie dla całości.\n\n")
@@ -625,8 +667,43 @@ async fn run_pipeline(
         notes.push(format!("### {} {}/{}\n{}", if is_pl { "Fragment" } else { "Part" }, i + 1, total, note.trim()));
     }
 
+    // Notatki z bardzo długiego nagrania mogą nie zmieścić się w kontekście
+    // (sidecar zwróciłby błąd, Ollama po cichu ucięłaby początek) — scalamy je
+    // w rundach, aż całość zmieści się w budżecie jednej części.
+    let budget_chars = CHUNK_TOKENS * CHARS_PER_TOKEN;
+    while notes.len() > 1 && joined_chars(&notes) > budget_chars {
+        let groups = group_notes(&notes, budget_chars);
+        if groups.len() >= notes.len() {
+            break; // Każda notatka sama przekracza limit — scalanie nic nie da.
+        }
+        let merge_prompt = merge_notes_prompt(is_pl);
+        let group_count = groups.len();
+        let mut merged = Vec::with_capacity(group_count);
+        for (i, group) in groups.iter().enumerate() {
+            run.emit_progress("combine", i + 1, group_count);
+            let note = chat(
+                run,
+                backend,
+                backend_label,
+                merge_prompt,
+                &group.join(NOTES_SEPARATOR),
+                OUTPUT_RESERVE_TOKENS,
+                false,
+            )
+            .await?;
+            merged.push(format!(
+                "### {} {}/{}\n{}",
+                if is_pl { "Część" } else { "Section" },
+                i + 1,
+                group_count,
+                note.trim()
+            ));
+        }
+        notes = merged;
+    }
+
     run.emit_progress("combine", total, total);
-    let combined = format!("{}{}", combine_intro(is_pl, total), notes.join("\n\n"));
+    let combined = format!("{}{}", combine_intro(is_pl, notes.len()), notes.join(NOTES_SEPARATOR));
     chat(run, backend, backend_label, system, &combined, OUTPUT_RESERVE_TOKENS, true).await
 }
 
@@ -788,6 +865,26 @@ mod pipeline_tests {
         assert!(first.load(Ordering::SeqCst) && second.load(Ordering::SeqCst));
         state.cancel_current();
         assert!(third.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn notes_are_grouped_in_order_within_budget() {
+        let notes: Vec<String> = (0..20).map(|i| format!("{i}:{}", "x".repeat(900))).collect();
+        let groups = group_notes(&notes, 3_000);
+        assert!(groups.len() > 1 && groups.len() < notes.len());
+        for g in &groups {
+            assert!(joined_chars(g) <= 3_000);
+        }
+        let flat: Vec<String> = groups.into_iter().flatten().collect();
+        assert_eq!(flat, notes, "kolejność i komplet notatek zachowane");
+    }
+
+    #[test]
+    fn oversized_note_gets_own_group() {
+        let notes = vec!["a".repeat(50), "b".repeat(5_000), "c".repeat(50)];
+        let groups = group_notes(&notes, 1_000);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(joined_chars(&notes), 50 + 5_000 + 50 + 2 * NOTES_SEPARATOR.len());
     }
 
     #[test]
