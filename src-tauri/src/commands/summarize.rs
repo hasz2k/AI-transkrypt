@@ -10,7 +10,10 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
-use crate::commands::model::resolve_installed_llm;
+use crate::commands::model::{
+    is_model_file_valid, models_dir, resolve_installed_llm, ModelSpec, AVAILABLE_LLM_MODELS,
+};
+use crate::commands::system::{assess_fit, system_info, Fit};
 
 const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
 /// Nazwa sidecara (`externalBin` w tauri.conf.json). Unikalna, bo Tauri instaluje
@@ -25,27 +28,86 @@ const SIDECAR_STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
 const CHARS_PER_TOKEN: usize = 2;
 /// Maksymalny rozmiar jednej części transkrypcji (w szacowanych tokenach).
 const CHUNK_TOKENS: usize = 5_000;
-/// Zapas kontekstu na prompt systemowy i odpowiedź modelu.
+/// Zapas kontekstu na odpowiedź modelu (streszczenie, notatki, lista zadań).
+/// Redakcja („cleanup”) zwraca tyle tekstu, ile dostała — patrz `output_reserve`.
 const OUTPUT_RESERVE_TOKENS: usize = 2_048;
 /// Górny limit num_ctx dla Ollamy (VRAM na KV cache).
 const MAX_CTX_TOKENS: usize = 16_384;
 /// Kontekst sidecara llama-server — mieści jedną część + odpowiedź.
 const SIDECAR_CTX_TOKENS: usize = 12_288;
 
+/// Flaga anulowania bieżącego uruchomienia. Każde uruchomienie dostaje własną
+/// flagę — nowe uruchomienie anuluje poprzednie zamiast zerować wspólną flagę
+/// (wtedy stare zadanie działało dalej i dopisywało tekst do nowego wyniku).
+#[derive(Default)]
 pub struct SummarizeState {
-    pub cancel_flag: Arc<AtomicBool>,
+    current: Mutex<Arc<AtomicBool>>,
 }
 
-impl Default for SummarizeState {
-    fn default() -> Self {
-        Self {
-            cancel_flag: Arc::new(AtomicBool::new(false)),
-        }
+impl SummarizeState {
+    /// Rejestruje nowe uruchomienie i anuluje poprzednie.
+    fn begin_run(&self) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = std::mem::replace(&mut *current, flag.clone());
+        previous.store(true, Ordering::SeqCst);
+        flag
+    }
+
+    fn cancel_current(&self) {
+        let current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        current.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Kontekst jednego uruchomienia: zdarzenia niosą `run_id`, więc UI odrzuca
+/// fragmenty ze starych (anulowanych) uruchomień.
+struct Run {
+    app: AppHandle,
+    cancel_flag: Arc<AtomicBool>,
+    run_id: u64,
+}
+
+impl Run {
+    fn is_cancelled(&self) -> bool {
+        self.cancel_flag.load(Ordering::SeqCst)
+    }
+
+    fn emit_chunk(&self, chunk: &str, done: bool, backend: &str) {
+        let _ = self.app.emit(
+            "ai-summary-chunk",
+            SummaryChunkPayload {
+                run_id: self.run_id,
+                chunk: chunk.to_string(),
+                done,
+                backend: backend.to_string(),
+            },
+        );
+    }
+
+    fn emit_progress(&self, phase: &str, step: usize, total: usize) {
+        let _ = self.app.emit(
+            "ai-summary-progress",
+            SummaryProgressPayload { run_id: self.run_id, phase: phase.to_string(), step, total },
+        );
+    }
+}
+
+fn cancelled_error() -> anyhow::Error {
+    anyhow!("Przetwarzanie AI anulowane przez użytkownika.")
+}
+
+/// Kończy się, gdy flaga zostanie ustawiona — do `tokio::select!` przy
+/// długich oczekiwaniach (prefill potrafi trwać minutami bez żadnego fragmentu).
+async fn until_cancelled(flag: &AtomicBool) {
+    while !flag.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(150)).await;
     }
 }
 
 #[derive(Clone, Serialize)]
 pub struct SummaryChunkPayload {
+    pub run_id: u64,
     pub chunk: String,
     pub done: bool,
     pub backend: String,
@@ -54,6 +116,7 @@ pub struct SummaryChunkPayload {
 /// Postęp przetwarzania długiej transkrypcji (części + łączenie).
 #[derive(Clone, Serialize)]
 pub struct SummaryProgressPayload {
+    pub run_id: u64,
     /// "chunk" — przetwarzanie części, "combine" — łączenie notatek.
     pub phase: String,
     pub step: usize,
@@ -79,9 +142,17 @@ struct OllamaTagsResponse {
 #[derive(Deserialize)]
 struct OllamaTagItem {
     name: String,
+    /// Rozmiar wag w bajtach.
+    #[serde(default)]
+    size: u64,
 }
 
-pub(crate) async fn detect_ollama_model() -> Option<String> {
+/// Prefiks identyfikatora modelu z Ollamy w wyborze użytkownika (`ollama:qwen2.5:7b`).
+/// Identyfikatory bez prefiksu to modele GGUF z katalogu aplikacji.
+pub(crate) const OLLAMA_ID_PREFIX: &str = "ollama:";
+
+/// Modele zainstalowane w Ollamie albo `None`, gdy Ollama nie działa.
+async fn ollama_tags() -> Option<Vec<OllamaTagItem>> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(450))
         .build()
@@ -95,23 +166,27 @@ pub(crate) async fn detect_ollama_model() -> Option<String> {
         return None;
     }
     let tags: OllamaTagsResponse = resp.json().await.ok()?;
-    let names: Vec<String> = tags.models.into_iter().map(|m| m.name).collect();
+    Some(tags.models)
+}
+
+pub(crate) async fn detect_ollama_model() -> Option<String> {
+    let names: Vec<String> = ollama_tags().await?.into_iter().map(|m| m.name).collect();
     pick_ollama_model(&names)
 }
 
-/// Wybiera lokalny model czatowy. Pomija modele chmurowe Ollamy (transkrypcja
-/// nie może opuścić komputera) oraz modele do kodu / embeddingów.
-fn pick_ollama_model(names: &[String]) -> Option<String> {
+/// Modele chmurowe Ollamy (transkrypcja nie może opuścić komputera) oraz
+/// modele do kodu / embeddingów nie nadają się do streszczeń.
+fn is_usable_ollama_model(name: &str) -> bool {
     const EXCLUDED: [&str; 4] = ["cloud", "coder", "embed", "code"];
+    let lower = name.to_lowercase();
+    !EXCLUDED.iter().any(|x| lower.contains(x))
+}
+
+/// Wybiera lokalny model czatowy, gdy użytkownik nie wybrał żadnego.
+fn pick_ollama_model(names: &[String]) -> Option<String> {
     const PREFERRED: [&str; 6] = ["bielik", "qwen2.5", "qwen3", "gemma", "llama3", "mistral"];
 
-    let usable: Vec<&String> = names
-        .iter()
-        .filter(|n| {
-            let lower = n.to_lowercase();
-            !EXCLUDED.iter().any(|x| lower.contains(x))
-        })
-        .collect();
+    let usable: Vec<&String> = names.iter().filter(|n| is_usable_ollama_model(n)).collect();
 
     PREFERRED
         .iter()
@@ -144,6 +219,15 @@ mod tests {
     }
 
     #[test]
+    fn ollama_memory_estimate_matches_measurements() {
+        let gib = 1024.0 * 1024.0 * 1024.0;
+        let bielik = super::ollama_memory_gb((6.7 * gib) as u64);
+        let qwen = super::ollama_memory_gb((4.7 * gib) as u64);
+        assert!((8.6..=9.6).contains(&bielik), "{bielik}");
+        assert!((5.3..=6.6).contains(&qwen), "{qwen}");
+    }
+
+    #[test]
     fn never_picks_cloud_or_coder_only() {
         assert_eq!(pick_ollama_model(&names(&["gemma4:cloud", "qwen2.5-coder:7b"])), None);
         assert_eq!(
@@ -153,35 +237,110 @@ mod tests {
     }
 }
 
+/// Model, którego faktycznie użyjemy.
+enum BackendChoice {
+    Ollama(String),
+    Gguf(PathBuf, &'static ModelSpec),
+}
+
+/// Wybór użytkownika ma pierwszeństwo. Gdy wybranego modelu nie ma (Ollama
+/// wyłączona, plik usunięty) albo niczego nie wybrano — automat: Ollama, potem GGUF.
+fn choose_backend(
+    app: &AppHandle,
+    preferred: Option<&str>,
+    ollama: Option<&[OllamaTagItem]>,
+) -> Option<BackendChoice> {
+    let ollama_names: Vec<String> = ollama
+        .unwrap_or_default()
+        .iter()
+        .map(|m| m.name.clone())
+        .collect();
+
+    if let Some(id) = preferred {
+        if let Some(name) = id.strip_prefix(OLLAMA_ID_PREFIX) {
+            if ollama_names.iter().any(|n| n == name) {
+                return Some(BackendChoice::Ollama(name.to_string()));
+            }
+        } else if let Some(spec) = AVAILABLE_LLM_MODELS.iter().find(|m| m.id == id) {
+            if let Ok(dir) = models_dir(app) {
+                let path = dir.join(spec.filename);
+                if is_model_file_valid(&path, spec) {
+                    return Some(BackendChoice::Gguf(path, spec));
+                }
+            }
+        }
+    }
+
+    if let Some(name) = pick_ollama_model(&ollama_names) {
+        return Some(BackendChoice::Ollama(name));
+    }
+    resolve_installed_llm(app, None)
+        .ok()
+        .map(|(path, spec)| BackendChoice::Gguf(path, spec))
+}
+
 #[tauri::command]
 pub async fn check_llm_backend(
     app: AppHandle,
     preferred_llm_id: Option<String>,
 ) -> Result<LlmBackendStatus, String> {
-    let ollama_model = detect_ollama_model().await;
-    let sidecar_model_name = resolve_installed_llm(&app, preferred_llm_id.as_deref())
-        .ok()
-        .map(|(_, spec)| spec.name.to_string());
-    // Ta sama kolejność co w summarize_inner: Ollama ma pierwszeństwo.
-    let active_backend = if ollama_model.is_some() {
-        Some("ollama".to_string())
-    } else if sidecar_model_name.is_some() {
-        Some("llama.cpp".to_string())
-    } else {
-        None
+    let tags = ollama_tags().await;
+    let choice = choose_backend(&app, preferred_llm_id.as_deref(), tags.as_deref());
+    let (ollama_model, sidecar_model_name, active_backend) = match &choice {
+        Some(BackendChoice::Ollama(name)) => (Some(name.clone()), None, Some("ollama")),
+        Some(BackendChoice::Gguf(_, spec)) => (None, Some(spec.name.to_string()), Some("llama.cpp")),
+        None => (None, None, None),
     };
     Ok(LlmBackendStatus {
-        ollama_running: ollama_model.is_some(),
+        ollama_running: tags.is_some(),
         ollama_model,
-        sidecar_model_ready: sidecar_model_name.is_some(),
+        sidecar_model_ready: resolve_installed_llm(&app, None).is_ok(),
         sidecar_model_name,
-        active_backend,
+        active_backend: active_backend.map(String::from),
     })
+}
+
+/// Model z Ollamy do wyboru w interfejsie.
+#[derive(Clone, Serialize)]
+pub struct OllamaModelInfo {
+    /// Identyfikator wyboru: `ollama:<nazwa>`.
+    pub id: String,
+    pub name: String,
+    pub size_gb: f32,
+    pub memory_gb: f32,
+    pub fit: Fit,
+}
+
+/// Pamięć modelu z Ollamy: wagi + KV cache i bufory. Zmierzone na RX 5500 XT
+/// przy num_ctx ~11k: Bielik 11B 6,7 GB → 9,2 GB, Qwen 2.5 7B 4,7 GB → 5,3 GB.
+fn ollama_memory_gb(size_bytes: u64) -> f32 {
+    let size_gb = size_bytes as f32 / (1024.0 * 1024.0 * 1024.0);
+    size_gb * 1.2 + 0.8
+}
+
+#[tauri::command]
+pub async fn list_ollama_models() -> Result<Vec<OllamaModelInfo>, String> {
+    let sys = system_info();
+    let models = ollama_tags().await.unwrap_or_default();
+    Ok(models
+        .into_iter()
+        .filter(|m| is_usable_ollama_model(&m.name) && m.size > 0)
+        .map(|m| {
+            let memory_gb = ollama_memory_gb(m.size);
+            OllamaModelInfo {
+                id: format!("{OLLAMA_ID_PREFIX}{}", m.name),
+                size_gb: m.size as f32 / (1024.0 * 1024.0 * 1024.0),
+                memory_gb,
+                fit: assess_fit(memory_gb, &sys),
+                name: m.name,
+            }
+        })
+        .collect())
 }
 
 #[tauri::command]
 pub async fn cancel_summary(state: State<'_, SummarizeState>) -> Result<(), String> {
-    state.cancel_flag.store(true, Ordering::SeqCst);
+    state.cancel_current();
     Ok(())
 }
 
@@ -296,6 +455,7 @@ async fn wait_for_sidecar_health(
 pub async fn summarize_transcript(
     app: AppHandle,
     state: State<'_, SummarizeState>,
+    run_id: u64,
     text: String,
     mode: String,
     language: String,
@@ -305,10 +465,8 @@ pub async fn summarize_transcript(
         return Err("Brak tekstu transkrypcji do przetworzenia.".to_string());
     }
 
-    state.cancel_flag.store(false, Ordering::SeqCst);
-    let cancel_flag = state.cancel_flag.clone();
-
-    summarize_inner(app, cancel_flag, text, mode, language, preferred_llm_id)
+    let run = Run { app, cancel_flag: state.begin_run(), run_id };
+    summarize_inner(&run, text, mode, language, preferred_llm_id)
         .await
         .map_err(|e| e.to_string())
 }
@@ -316,9 +474,9 @@ pub async fn summarize_transcript(
 async fn spawn_sidecar(
     app: &AppHandle,
     cancel_flag: &AtomicBool,
-    preferred_llm_id: Option<&str>,
+    model_path: &std::path::Path,
+    spec: &ModelSpec,
 ) -> Result<(CommandChild, String, String)> {
-    let (model_path, spec) = resolve_installed_llm(app, preferred_llm_id)?;
     let model_path_str = model_path
         .to_str()
         .ok_or_else(|| anyhow!("Nieprawidłowa ścieżka UTF-8 do modelu LLM"))?
@@ -407,9 +565,19 @@ fn estimate_tokens(text: &str) -> usize {
     text.chars().count().div_ceil(CHARS_PER_TOKEN)
 }
 
-/// num_ctx dopasowany do promptu, zaokrąglony w górę do 1024.
-fn ctx_for(prompt_tokens: usize) -> usize {
-    let needed = prompt_tokens + OUTPUT_RESERVE_TOKENS;
+/// Ile tokenów zostawić na odpowiedź. Redakcja przepisuje cały fragment, więc
+/// potrzebuje tyle, ile wejście — przy stałych 2048 Ollama ucinała jej wynik.
+fn output_reserve(mode: &str, user: &str) -> usize {
+    if mode == "cleanup" {
+        estimate_tokens(user).max(OUTPUT_RESERVE_TOKENS)
+    } else {
+        OUTPUT_RESERVE_TOKENS
+    }
+}
+
+/// num_ctx dopasowany do promptu i odpowiedzi, zaokrąglony w górę do 1024.
+fn ctx_for(prompt_tokens: usize, output_tokens: usize) -> usize {
+    let needed = prompt_tokens + output_tokens;
     needed.div_ceil(1024).saturating_mul(1024).clamp(4096, MAX_CTX_TOKENS)
 }
 
@@ -466,6 +634,48 @@ fn chunk_prompt(mode: &str, is_pl: bool, idx: usize, total: usize) -> String {
     }
 }
 
+/// Prompt dla rundy pośredniej: kilka notatek → jedne krótsze notatki.
+fn merge_notes_prompt(is_pl: bool) -> &'static str {
+    if is_pl {
+        "Poniżej notatki z kilku kolejnych fragmentów jednej transkrypcji. Połącz je w jedne zwięzłe notatki \
+         w punktach Markdown. Zachowaj wszystkie istotne fakty, decyzje, terminy, zadania i nazwy własne. \
+         Nie wymyślaj faktów. Pisz po polsku."
+    } else {
+        "Below are notes from several consecutive parts of one transcript. Merge them into one concise set of \
+         Markdown bullet notes. Keep all key facts, decisions, deadlines, action items and proper nouns. \
+         Do not invent facts."
+    }
+}
+
+const NOTES_SEPARATOR: &str = "\n\n";
+
+/// Dzieli notatki (zachowując kolejność) na grupy, których sklejona długość
+/// mieści się w `max_chars`. Notatka dłuższa niż limit trafia do grupy sama.
+fn group_notes(notes: &[String], max_chars: usize) -> Vec<Vec<String>> {
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    let mut current_len = 0usize;
+    for note in notes {
+        let len = note.chars().count();
+        let extra = if current.is_empty() { len } else { NOTES_SEPARATOR.len() + len };
+        if !current.is_empty() && current_len + extra > max_chars {
+            groups.push(std::mem::take(&mut current));
+            current_len = 0;
+        }
+        current_len += if current.is_empty() { len } else { NOTES_SEPARATOR.len() + len };
+        current.push(note.clone());
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    groups
+}
+
+fn joined_chars(notes: &[String]) -> usize {
+    notes.iter().map(|n| n.chars().count()).sum::<usize>()
+        + NOTES_SEPARATOR.len() * notes.len().saturating_sub(1)
+}
+
 fn combine_intro(is_pl: bool, total: usize) -> String {
     if is_pl {
         format!("Poniżej notatki z {total} kolejnych fragmentów jednej transkrypcji. Na ich podstawie wykonaj zadanie dla całości.\n\n")
@@ -475,8 +685,7 @@ fn combine_intro(is_pl: bool, total: usize) -> String {
 }
 
 async fn summarize_inner(
-    app: AppHandle,
-    cancel_flag: Arc<AtomicBool>,
+    run: &Run,
     text: String,
     mode: String,
     language: String,
@@ -484,23 +693,32 @@ async fn summarize_inner(
 ) -> Result<String> {
     let mut sidecar_child: Option<CommandChild> = None;
 
-    let (backend, backend_label) = if let Some(ollama_model) = detect_ollama_model().await {
-        let label = format!("Ollama ({ollama_model})");
-        (LlmBackend::Ollama { model: ollama_model }, label)
-    } else {
-        let (child, url, name) = spawn_sidecar(&app, &cancel_flag, preferred_llm_id.as_deref()).await?;
-        sidecar_child = Some(child);
-        let label = format!("llama.cpp ({name})");
-        (LlmBackend::OpenAi { base_url: url, model: name }, label)
+    let tags = ollama_tags().await;
+    let choice = choose_backend(&run.app, preferred_llm_id.as_deref(), tags.as_deref());
+    let (backend, backend_label) = match choice {
+        Some(BackendChoice::Ollama(ollama_model)) => {
+            let label = format!("Ollama ({ollama_model})");
+            (LlmBackend::Ollama { model: ollama_model }, label)
+        }
+        Some(BackendChoice::Gguf(path, spec)) => {
+            let (child, url, name) = spawn_sidecar(&run.app, &run.cancel_flag, &path, spec).await?;
+            sidecar_child = Some(child);
+            let label = format!("llama.cpp ({name})");
+            (LlmBackend::OpenAi { base_url: url, model: name }, label)
+        }
+        // Ten sam komunikat co przy braku modelu GGUF (zawiera ścieżkę katalogu).
+        None => return Err(resolve_installed_llm(&run.app, None).err().unwrap_or_else(|| {
+            anyhow!("Brak modelu AI. Pobierz model LLM albo uruchom Ollamę.")
+        })),
     };
 
-    let result = run_pipeline(&app, &cancel_flag, &backend, &backend_label, &mode, &language, &text).await;
+    let result = run_pipeline(run, &backend, &backend_label, &mode, &language, &text).await;
 
     if let Some(child) = sidecar_child.take() {
         let _ = child.kill();
     }
 
-    emit_chunk(&app, "", true, &backend_label);
+    run.emit_chunk("", true, &backend_label);
     let output = result?;
     if output.trim().is_empty() {
         return Err(anyhow!(
@@ -513,8 +731,7 @@ async fn summarize_inner(
 /// Krótki tekst: jedno żądanie. Długi: części → (notatki → łączenie) lub
 /// (redakcja części po kolei i sklejenie).
 async fn run_pipeline(
-    app: &AppHandle,
-    cancel_flag: &AtomicBool,
+    run: &Run,
     backend: &LlmBackend,
     backend_label: &str,
     mode: &str,
@@ -528,26 +745,21 @@ async fn run_pipeline(
     let total = chunks.len();
 
     if total <= 1 {
-        return chat(app, cancel_flag, backend, backend_label, system, text, true).await;
+        let reserve = output_reserve(mode, text);
+        return chat(run, backend, backend_label, system, text, reserve, true).await;
     }
-
-    let emit_progress = |phase: &str, step: usize, total: usize| {
-        let _ = app.emit(
-            "ai-summary-progress",
-            SummaryProgressPayload { phase: phase.to_string(), step, total },
-        );
-    };
 
     if mode == "cleanup" {
         // Redakcja nie skraca tekstu — każda część trafia do wyniku.
         let mut out = String::new();
         for (i, chunk) in chunks.iter().enumerate() {
-            emit_progress("chunk", i + 1, total);
+            run.emit_progress("chunk", i + 1, total);
             if i > 0 {
                 out.push_str("\n\n");
-                emit_chunk(app, "\n\n", false, backend_label);
+                run.emit_chunk("\n\n", false, backend_label);
             }
-            let part = chat(app, cancel_flag, backend, backend_label, system, chunk, true).await?;
+            let reserve = output_reserve(mode, chunk);
+            let part = chat(run, backend, backend_label, system, chunk, reserve, true).await?;
             out.push_str(part.trim());
         }
         return Ok(out);
@@ -555,40 +767,65 @@ async fn run_pipeline(
 
     let mut notes = Vec::with_capacity(total);
     for (i, chunk) in chunks.iter().enumerate() {
-        emit_progress("chunk", i + 1, total);
+        run.emit_progress("chunk", i + 1, total);
         let prompt = chunk_prompt(mode, is_pl, i + 1, total);
-        let note = chat(app, cancel_flag, backend, backend_label, &prompt, chunk, false).await?;
+        let note =
+            chat(run, backend, backend_label, &prompt, chunk, OUTPUT_RESERVE_TOKENS, false).await?;
         notes.push(format!("### {} {}/{}\n{}", if is_pl { "Fragment" } else { "Part" }, i + 1, total, note.trim()));
     }
 
-    emit_progress("combine", total, total);
-    let combined = format!("{}{}", combine_intro(is_pl, total), notes.join("\n\n"));
-    chat(app, cancel_flag, backend, backend_label, system, &combined, true).await
-}
+    // Notatki z bardzo długiego nagrania mogą nie zmieścić się w kontekście
+    // (sidecar zwróciłby błąd, Ollama po cichu ucięłaby początek) — scalamy je
+    // w rundach, aż całość zmieści się w budżecie jednej części.
+    let budget_chars = CHUNK_TOKENS * CHARS_PER_TOKEN;
+    while notes.len() > 1 && joined_chars(&notes) > budget_chars {
+        let groups = group_notes(&notes, budget_chars);
+        if groups.len() >= notes.len() {
+            break; // Każda notatka sama przekracza limit — scalanie nic nie da.
+        }
+        let merge_prompt = merge_notes_prompt(is_pl);
+        let group_count = groups.len();
+        let mut merged = Vec::with_capacity(group_count);
+        for (i, group) in groups.iter().enumerate() {
+            run.emit_progress("combine", i + 1, group_count);
+            let note = chat(
+                run,
+                backend,
+                backend_label,
+                merge_prompt,
+                &group.join(NOTES_SEPARATOR),
+                OUTPUT_RESERVE_TOKENS,
+                false,
+            )
+            .await?;
+            merged.push(format!(
+                "### {} {}/{}\n{}",
+                if is_pl { "Część" } else { "Section" },
+                i + 1,
+                group_count,
+                note.trim()
+            ));
+        }
+        notes = merged;
+    }
 
-fn emit_chunk(app: &AppHandle, chunk: &str, done: bool, backend: &str) {
-    let _ = app.emit(
-        "ai-summary-chunk",
-        SummaryChunkPayload {
-            chunk: chunk.to_string(),
-            done,
-            backend: backend.to_string(),
-        },
-    );
+    run.emit_progress("combine", total, total);
+    let combined = format!("{}{}", combine_intro(is_pl, notes.len()), notes.join(NOTES_SEPARATOR));
+    chat(run, backend, backend_label, system, &combined, OUTPUT_RESERVE_TOKENS, true).await
 }
 
 /// Jedno żądanie czatu ze strumieniowaniem. `emit` = wysyłaj fragmenty do UI.
 async fn chat(
-    app: &AppHandle,
-    cancel_flag: &AtomicBool,
+    run: &Run,
     backend: &LlmBackend,
     backend_label: &str,
     system: &str,
     user: &str,
+    output_tokens: usize,
     emit: bool,
 ) -> Result<String> {
-    if cancel_flag.load(Ordering::SeqCst) {
-        return Err(anyhow!("Przetwarzanie AI anulowane przez użytkownika."));
+    if run.is_cancelled() {
+        return Err(cancelled_error());
     }
 
     let client = reqwest::Client::builder()
@@ -597,7 +834,7 @@ async fn chat(
         .read_timeout(Duration::from_secs(600))
         .build()?;
 
-    let num_ctx = ctx_for(estimate_tokens(system) + estimate_tokens(user));
+    let num_ctx = ctx_for(estimate_tokens(system) + estimate_tokens(user), output_tokens);
     let messages = json!([
         { "role": "system", "content": system },
         { "role": "user", "content": user }
@@ -626,12 +863,13 @@ async fn chat(
         ),
     };
 
-    let resp = client
-        .post(url)
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| anyhow!("Błąd połączenia z lokalnym LLM: {e}"))?;
+    // Porzucenie żądania zamyka połączenie — serwer LLM przerywa generowanie.
+    let resp = tokio::select! {
+        r = client.post(url).json(&payload).send() => {
+            r.map_err(|e| anyhow!("Błąd połączenia z lokalnym LLM: {e}"))?
+        }
+        _ = until_cancelled(&run.cancel_flag) => return Err(cancelled_error()),
+    };
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -644,10 +882,12 @@ async fn chat(
     let mut line_buf: Vec<u8> = Vec::new();
     let mut stream = resp.bytes_stream();
 
-    while let Some(chunk) = stream.next().await {
-        if cancel_flag.load(Ordering::SeqCst) {
-            return Err(anyhow!("Przetwarzanie AI anulowane przez użytkownika."));
-        }
+    loop {
+        let next = tokio::select! {
+            n = stream.next() => n,
+            _ = until_cancelled(&run.cancel_flag) => return Err(cancelled_error()),
+        };
+        let Some(chunk) = next else { break };
         let chunk = chunk.map_err(|e| anyhow!("Błąd strumienia odpowiedzi: {e}"))?;
         line_buf.extend_from_slice(&chunk);
 
@@ -673,7 +913,7 @@ async fn chat(
                 if !delta.is_empty() {
                     full_output.push_str(&delta);
                     if emit {
-                        emit_chunk(app, &delta, false, backend_label);
+                        run.emit_chunk(&delta, false, backend_label);
                     }
                 }
             }
@@ -721,6 +961,40 @@ mod pipeline_tests {
     use super::*;
 
     #[test]
+    fn new_run_cancels_previous_and_keeps_own_flag() {
+        let state = SummarizeState::default();
+        let first = state.begin_run();
+        let second = state.begin_run();
+        assert!(first.load(Ordering::SeqCst), "nowe uruchomienie anuluje poprzednie");
+        assert!(!second.load(Ordering::SeqCst));
+        // Kolejne uruchomienie nie może „odanulować” starego zadania.
+        let third = state.begin_run();
+        assert!(first.load(Ordering::SeqCst) && second.load(Ordering::SeqCst));
+        state.cancel_current();
+        assert!(third.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn notes_are_grouped_in_order_within_budget() {
+        let notes: Vec<String> = (0..20).map(|i| format!("{i}:{}", "x".repeat(900))).collect();
+        let groups = group_notes(&notes, 3_000);
+        assert!(groups.len() > 1 && groups.len() < notes.len());
+        for g in &groups {
+            assert!(joined_chars(g) <= 3_000);
+        }
+        let flat: Vec<String> = groups.into_iter().flatten().collect();
+        assert_eq!(flat, notes, "kolejność i komplet notatek zachowane");
+    }
+
+    #[test]
+    fn oversized_note_gets_own_group() {
+        let notes = vec!["a".repeat(50), "b".repeat(5_000), "c".repeat(50)];
+        let groups = group_notes(&notes, 1_000);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(joined_chars(&notes), 50 + 5_000 + 50 + 2 * NOTES_SEPARATOR.len());
+    }
+
+    #[test]
     fn short_text_is_one_chunk() {
         assert_eq!(split_into_chunks("Ala ma kota. Kot ma Alę.", 1000).len(), 1);
     }
@@ -741,11 +1015,25 @@ mod pipeline_tests {
 
     #[test]
     fn ctx_fits_prompt_and_is_bounded() {
-        assert_eq!(ctx_for(100), 4096);
-        assert!(ctx_for(5_200) >= 5_200 + OUTPUT_RESERVE_TOKENS);
-        assert_eq!(ctx_for(1_000_000), MAX_CTX_TOKENS);
+        assert_eq!(ctx_for(100, OUTPUT_RESERVE_TOKENS), 4096);
+        assert!(ctx_for(5_200, OUTPUT_RESERVE_TOKENS) >= 5_200 + OUTPUT_RESERVE_TOKENS);
+        assert_eq!(ctx_for(1_000_000, OUTPUT_RESERVE_TOKENS), MAX_CTX_TOKENS);
         // Jedna pełna część mieści się w kontekście sidecara.
-        assert!(ctx_for(CHUNK_TOKENS + 300) <= SIDECAR_CTX_TOKENS);
+        assert!(ctx_for(CHUNK_TOKENS + 300, OUTPUT_RESERVE_TOKENS) <= SIDECAR_CTX_TOKENS);
+    }
+
+    #[test]
+    fn cleanup_reserves_room_for_full_rewrite() {
+        let chunk = "słowo ".repeat(CHUNK_TOKENS * CHARS_PER_TOKEN / 6);
+        let input = estimate_tokens(&chunk);
+        let reserve = output_reserve("cleanup", &chunk);
+        assert!(reserve >= input, "redakcja musi zmieścić przepisany fragment");
+        assert_eq!(output_reserve("summary", &chunk), OUTPUT_RESERVE_TOKENS);
+        // Pełna część + jej przepisanie mieści się w Ollamie i w sidecarze.
+        let system = estimate_tokens(system_prompt_for_mode("cleanup", "pl"));
+        let ctx = ctx_for(system + input, reserve);
+        assert!(ctx >= system + input + reserve);
+        assert!(ctx <= SIDECAR_CTX_TOKENS && ctx <= MAX_CTX_TOKENS);
     }
 
     #[test]

@@ -5,7 +5,7 @@ import { DropZone } from "./components/DropZone";
 import { ProgressBar } from "./components/ProgressBar";
 import { TranscriptionView } from "./components/TranscriptionView";
 import { ExportButtons } from "./components/ExportButtons";
-import { ModelDownloader } from "./components/ModelDownloader";
+import { SetupWizard } from "./components/SetupWizard";
 import { ModelManager } from "./components/ModelManager";
 import { TesterTools } from "./components/TesterTools";
 import { AiSummaryPanel } from "./components/AiSummaryPanel";
@@ -35,6 +35,8 @@ type ProgressPayload = { percent: number };
 
 const ACTIVE_MODEL_STORAGE_KEY = "ai-transkrypt.active-model";
 const ACTIVE_LLM_STORAGE_KEY = "ai-transkrypt.active-llm-model";
+/** Ekran wyboru modeli z wymaganiami pamięci — raz, także po aktualizacji z ≤ v0.3.0. */
+const SETUP_DONE_STORAGE_KEY = "ai-transkrypt.setup-done";
 
 export default function App() {
   const { t, lang, setLang } = useLanguage();
@@ -61,6 +63,13 @@ export default function App() {
   });
   const [modelReady, setModelReady] = useState<boolean | null>(null);
   const [showModelManager, setShowModelManager] = useState(false);
+  const [setupDone, setSetupDone] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SETUP_DONE_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
 
   const [llmBackend, setLlmBackend] = useState<LlmBackendStatus | null>(null);
   const [activeLlmId, setActiveLlmId] = useState<string | undefined>(() => {
@@ -261,11 +270,18 @@ export default function App() {
     return <div style={{ padding: 32 }}>{t("modelChecking")}</div>;
   }
 
-  if (!modelReady) {
+  if (!modelReady || !setupDone) {
     return (
-      <ModelDownloader
-      onReady={(selectedId) => {
-        selectModel(selectedId);
+      <SetupWizard
+      onFinish={(whisperId, llmId) => {
+        selectModel(whisperId);
+        if (llmId) selectLlm(llmId);
+        try {
+          localStorage.setItem(SETUP_DONE_STORAGE_KEY, "1");
+        } catch {
+          // ignore storage errors
+        }
+        setSetupDone(true);
         refreshModels();
       }}
       />

@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::commands::system::{assess_fit, system_info, Fit};
+
 /// Plik GGML Whispera zaczyna się od GGML_FILE_MAGIC (0x67676d6c) zapisanego little-endian.
 const GGML_MAGIC_BYTES: [u8; 4] = *b"lmgg";
 /// Plik GGUF (modele LLM dla llama.cpp) zaczyna się od ASCII "GGUF".
@@ -31,6 +33,9 @@ pub struct ModelSpec {
     pub size_bytes: u64,
     /// SHA-256 pliku (oid LFS z Hugging Face).
     pub sha256: &'static str,
+    /// Szacowana pamięć w trakcie pracy (wagi + kontekst/bufory), w MB.
+    /// LLM: przy kontekście sidecara 12k (zmierzone na Vulkanie).
+    pub memory_mb: u32,
 }
 
 impl ModelSpec {
@@ -40,6 +45,10 @@ impl ModelSpec {
 
     pub fn approx_size_mb(&self) -> u64 {
         self.size_bytes / (1024 * 1024)
+    }
+
+    pub fn memory_gb(&self) -> f32 {
+        self.memory_mb as f32 / 1024.0
     }
 }
 
@@ -52,6 +61,7 @@ pub const AVAILABLE_MODELS: &[ModelSpec] = &[
         filename: "ggml-tiny.bin",
         size_bytes: 77_691_713,
         sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+        memory_mb: 500,
     },
     ModelSpec {
         id: "base",
@@ -61,6 +71,7 @@ pub const AVAILABLE_MODELS: &[ModelSpec] = &[
         filename: "ggml-base.bin",
         size_bytes: 147_951_465,
         sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+        memory_mb: 700,
     },
     ModelSpec {
         id: "small",
@@ -70,6 +81,7 @@ pub const AVAILABLE_MODELS: &[ModelSpec] = &[
         filename: "ggml-small.bin",
         size_bytes: 487_601_967,
         sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+        memory_mb: 1200,
     },
     ModelSpec {
         id: "medium",
@@ -79,6 +91,7 @@ pub const AVAILABLE_MODELS: &[ModelSpec] = &[
         filename: "ggml-medium.bin",
         size_bytes: 1_533_763_059,
         sha256: "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
+        memory_mb: 2400,
     },
     ModelSpec {
         id: "large-v3-turbo",
@@ -88,6 +101,7 @@ pub const AVAILABLE_MODELS: &[ModelSpec] = &[
         filename: "ggml-large-v3-turbo.bin",
         size_bytes: 1_624_555_275,
         sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+        memory_mb: 2400,
     },
 ];
 
@@ -100,6 +114,7 @@ pub const AVAILABLE_LLM_MODELS: &[ModelSpec] = &[
         filename: "qwen2.5-3b-instruct-q4_k_m.gguf",
         size_bytes: 2_104_932_768,
         sha256: "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d",
+        memory_mb: 3000,
     },
     ModelSpec {
         id: "qwen2.5-7b",
@@ -109,6 +124,27 @@ pub const AVAILABLE_LLM_MODELS: &[ModelSpec] = &[
         filename: "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
         size_bytes: 4_683_074_240,
         sha256: "65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423",
+        memory_mb: 5600,
+    },
+    ModelSpec {
+        id: "bielik-4.5b",
+        kind: ModelKind::Llm,
+        base_url: "https://huggingface.co/speakleash/Bielik-4.5B-v3.0-Instruct-GGUF/resolve/main",
+        name: "Bielik 4.5B v3.0 Instruct (Q8_0)",
+        filename: "Bielik-4.5B-v3.0-Instruct.Q8_0.gguf",
+        size_bytes: 5_061_215_424,
+        sha256: "77eafc61197b394566939c7963c66861bb284eec6b183c56f5e531116b724aa6",
+        memory_mb: 6200,
+    },
+    ModelSpec {
+        id: "bielik-11b",
+        kind: ModelKind::Llm,
+        base_url: "https://huggingface.co/speakleash/Bielik-11B-v3.2-Instruct-GGUF/resolve/main",
+        name: "Bielik 11B v3.2 Instruct (Q4_K_M)",
+        filename: "Bielik-11B-v3.2-Instruct.Q4_K_M.gguf",
+        size_bytes: 6_724_115_232,
+        sha256: "e416b191328c0ef938e5e64ba8deb006f8cd95530041fab8d6266279883e0d2c",
+        memory_mb: 9400,
     },
 ];
 
@@ -182,6 +218,10 @@ pub struct ModelInfo {
     pub approx_size_mb: u64,
     pub installed: bool,
     pub installed_size_mb: Option<u64>,
+    /// Szacowana pamięć potrzebna w trakcie pracy (GB).
+    pub memory_gb: f32,
+    /// Czy model zmieści się w tym komputerze.
+    pub fit: Fit,
 }
 
 #[derive(Clone, Serialize)]
@@ -212,6 +252,7 @@ pub async fn list_llm_models(app: AppHandle) -> Result<Vec<ModelInfo>, String> {
 
 fn list_specs(app: &AppHandle, specs: &[ModelSpec]) -> Result<Vec<ModelInfo>> {
     let dir = models_dir(app)?;
+    let sys = system_info();
     let list = specs
         .iter()
         .map(|spec| {
@@ -226,6 +267,8 @@ fn list_specs(app: &AppHandle, specs: &[ModelSpec]) -> Result<Vec<ModelInfo>> {
                 approx_size_mb: spec.approx_size_mb(),
                 installed: is_model_file_valid(&path, spec),
                 installed_size_mb,
+                memory_gb: spec.memory_gb(),
+                fit: assess_fit(spec.memory_gb(), &sys),
             }
         })
         .collect();
@@ -442,6 +485,17 @@ mod tests {
             assert!(spec.filename.ends_with(".gguf"));
             assert!(find_any_model_spec(spec.id).is_some());
             assert!(find_model_spec(spec.id).is_none(), "LLM nie może trafić do Whispera");
+        }
+    }
+
+    #[test]
+    fn memory_estimates_cover_model_files() {
+        for spec in all_specs() {
+            assert!(
+                spec.memory_mb as u64 * 1024 * 1024 > spec.size_bytes,
+                "{}: pamięć w trakcie pracy musi być większa niż plik",
+                spec.id
+            );
         }
     }
 

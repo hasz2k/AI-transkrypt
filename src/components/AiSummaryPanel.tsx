@@ -67,7 +67,8 @@ export function AiSummaryPanel({
   const [progress, setProgress] = useState<SummaryProgressPayload | null>(null);
   const [showManager, setShowManager] = useState(false);
 
-  // Zdarzenia przychodzą asynchronicznie — ref, żeby listener nie łapał starych zadań.
+  // Zdarzenia przychodzą asynchronicznie — ref + run_id, żeby listener nie łapał
+  // fragmentów ze starych (anulowanych) zadań.
   const runningRef = useRef(false);
   const outputRef = useRef<HTMLDivElement>(null);
   // Auto-przewijanie aktywne, dopóki użytkownik sam nie przewinie w górę.
@@ -83,7 +84,7 @@ export function AiSummaryPanel({
     let unlisten: (() => void) | undefined;
     let disposed = false;
     listen<SummaryChunkPayload>("ai-summary-chunk", (event) => {
-      if (!runningRef.current) return;
+      if (!runningRef.current || event.payload.run_id !== taskIdRef.current) return;
       const { chunk, backend } = event.payload;
       setBackendLabel(backend);
       if (chunk) setOutput((prev) => prev + chunk);
@@ -101,7 +102,9 @@ export function AiSummaryPanel({
     let unlisten: (() => void) | undefined;
     let disposed = false;
     listen<SummaryProgressPayload>("ai-summary-progress", (event) => {
-      if (runningRef.current) setProgress(event.payload);
+      if (runningRef.current && event.payload.run_id === taskIdRef.current) {
+        setProgress(event.payload);
+      }
     }).then((fn) => {
       if (disposed) fn();
       else unlisten = fn;
@@ -136,7 +139,7 @@ export function AiSummaryPanel({
     // Model mógł się zmienić (np. Ollama wyłączona) — odśwież etykietę.
     onRefreshBackend();
     try {
-      const result = await summarizeTranscript(text, mode, llmLanguage, activeLlmId);
+      const result = await summarizeTranscript(taskId, text, mode, llmLanguage, activeLlmId);
       if (taskIdRef.current !== taskId) return;
       // Pełny wynik z backendu jest źródłem prawdy (na wypadek zgubionych zdarzeń).
       setOutput(result);
