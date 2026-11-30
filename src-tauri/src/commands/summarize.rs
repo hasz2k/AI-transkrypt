@@ -32,20 +32,78 @@ const MAX_CTX_TOKENS: usize = 16_384;
 /// Kontekst sidecara llama-server — mieści jedną część + odpowiedź.
 const SIDECAR_CTX_TOKENS: usize = 12_288;
 
+/// Flaga anulowania bieżącego uruchomienia. Każde uruchomienie dostaje własną
+/// flagę — nowe uruchomienie anuluje poprzednie zamiast zerować wspólną flagę
+/// (wtedy stare zadanie działało dalej i dopisywało tekst do nowego wyniku).
+#[derive(Default)]
 pub struct SummarizeState {
-    pub cancel_flag: Arc<AtomicBool>,
+    current: Mutex<Arc<AtomicBool>>,
 }
 
-impl Default for SummarizeState {
-    fn default() -> Self {
-        Self {
-            cancel_flag: Arc::new(AtomicBool::new(false)),
-        }
+impl SummarizeState {
+    /// Rejestruje nowe uruchomienie i anuluje poprzednie.
+    fn begin_run(&self) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = std::mem::replace(&mut *current, flag.clone());
+        previous.store(true, Ordering::SeqCst);
+        flag
+    }
+
+    fn cancel_current(&self) {
+        let current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        current.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Kontekst jednego uruchomienia: zdarzenia niosą `run_id`, więc UI odrzuca
+/// fragmenty ze starych (anulowanych) uruchomień.
+struct Run {
+    app: AppHandle,
+    cancel_flag: Arc<AtomicBool>,
+    run_id: u64,
+}
+
+impl Run {
+    fn is_cancelled(&self) -> bool {
+        self.cancel_flag.load(Ordering::SeqCst)
+    }
+
+    fn emit_chunk(&self, chunk: &str, done: bool, backend: &str) {
+        let _ = self.app.emit(
+            "ai-summary-chunk",
+            SummaryChunkPayload {
+                run_id: self.run_id,
+                chunk: chunk.to_string(),
+                done,
+                backend: backend.to_string(),
+            },
+        );
+    }
+
+    fn emit_progress(&self, phase: &str, step: usize, total: usize) {
+        let _ = self.app.emit(
+            "ai-summary-progress",
+            SummaryProgressPayload { run_id: self.run_id, phase: phase.to_string(), step, total },
+        );
+    }
+}
+
+fn cancelled_error() -> anyhow::Error {
+    anyhow!("Przetwarzanie AI anulowane przez użytkownika.")
+}
+
+/// Kończy się, gdy flaga zostanie ustawiona — do `tokio::select!` przy
+/// długich oczekiwaniach (prefill potrafi trwać minutami bez żadnego fragmentu).
+async fn until_cancelled(flag: &AtomicBool) {
+    while !flag.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(150)).await;
     }
 }
 
 #[derive(Clone, Serialize)]
 pub struct SummaryChunkPayload {
+    pub run_id: u64,
     pub chunk: String,
     pub done: bool,
     pub backend: String,
@@ -54,6 +112,7 @@ pub struct SummaryChunkPayload {
 /// Postęp przetwarzania długiej transkrypcji (części + łączenie).
 #[derive(Clone, Serialize)]
 pub struct SummaryProgressPayload {
+    pub run_id: u64,
     /// "chunk" — przetwarzanie części, "combine" — łączenie notatek.
     pub phase: String,
     pub step: usize,
@@ -181,7 +240,7 @@ pub async fn check_llm_backend(
 
 #[tauri::command]
 pub async fn cancel_summary(state: State<'_, SummarizeState>) -> Result<(), String> {
-    state.cancel_flag.store(true, Ordering::SeqCst);
+    state.cancel_current();
     Ok(())
 }
 
@@ -296,6 +355,7 @@ async fn wait_for_sidecar_health(
 pub async fn summarize_transcript(
     app: AppHandle,
     state: State<'_, SummarizeState>,
+    run_id: u64,
     text: String,
     mode: String,
     language: String,
@@ -305,10 +365,8 @@ pub async fn summarize_transcript(
         return Err("Brak tekstu transkrypcji do przetworzenia.".to_string());
     }
 
-    state.cancel_flag.store(false, Ordering::SeqCst);
-    let cancel_flag = state.cancel_flag.clone();
-
-    summarize_inner(app, cancel_flag, text, mode, language, preferred_llm_id)
+    let run = Run { app, cancel_flag: state.begin_run(), run_id };
+    summarize_inner(&run, text, mode, language, preferred_llm_id)
         .await
         .map_err(|e| e.to_string())
 }
@@ -475,8 +533,7 @@ fn combine_intro(is_pl: bool, total: usize) -> String {
 }
 
 async fn summarize_inner(
-    app: AppHandle,
-    cancel_flag: Arc<AtomicBool>,
+    run: &Run,
     text: String,
     mode: String,
     language: String,
@@ -488,19 +545,20 @@ async fn summarize_inner(
         let label = format!("Ollama ({ollama_model})");
         (LlmBackend::Ollama { model: ollama_model }, label)
     } else {
-        let (child, url, name) = spawn_sidecar(&app, &cancel_flag, preferred_llm_id.as_deref()).await?;
+        let (child, url, name) =
+            spawn_sidecar(&run.app, &run.cancel_flag, preferred_llm_id.as_deref()).await?;
         sidecar_child = Some(child);
         let label = format!("llama.cpp ({name})");
         (LlmBackend::OpenAi { base_url: url, model: name }, label)
     };
 
-    let result = run_pipeline(&app, &cancel_flag, &backend, &backend_label, &mode, &language, &text).await;
+    let result = run_pipeline(run, &backend, &backend_label, &mode, &language, &text).await;
 
     if let Some(child) = sidecar_child.take() {
         let _ = child.kill();
     }
 
-    emit_chunk(&app, "", true, &backend_label);
+    run.emit_chunk("", true, &backend_label);
     let output = result?;
     if output.trim().is_empty() {
         return Err(anyhow!(
@@ -513,8 +571,7 @@ async fn summarize_inner(
 /// Krótki tekst: jedno żądanie. Długi: części → (notatki → łączenie) lub
 /// (redakcja części po kolei i sklejenie).
 async fn run_pipeline(
-    app: &AppHandle,
-    cancel_flag: &AtomicBool,
+    run: &Run,
     backend: &LlmBackend,
     backend_label: &str,
     mode: &str,
@@ -528,26 +585,19 @@ async fn run_pipeline(
     let total = chunks.len();
 
     if total <= 1 {
-        return chat(app, cancel_flag, backend, backend_label, system, text, true).await;
+        return chat(run, backend, backend_label, system, text, true).await;
     }
-
-    let emit_progress = |phase: &str, step: usize, total: usize| {
-        let _ = app.emit(
-            "ai-summary-progress",
-            SummaryProgressPayload { phase: phase.to_string(), step, total },
-        );
-    };
 
     if mode == "cleanup" {
         // Redakcja nie skraca tekstu — każda część trafia do wyniku.
         let mut out = String::new();
         for (i, chunk) in chunks.iter().enumerate() {
-            emit_progress("chunk", i + 1, total);
+            run.emit_progress("chunk", i + 1, total);
             if i > 0 {
                 out.push_str("\n\n");
-                emit_chunk(app, "\n\n", false, backend_label);
+                run.emit_chunk("\n\n", false, backend_label);
             }
-            let part = chat(app, cancel_flag, backend, backend_label, system, chunk, true).await?;
+            let part = chat(run, backend, backend_label, system, chunk, true).await?;
             out.push_str(part.trim());
         }
         return Ok(out);
@@ -555,40 +605,28 @@ async fn run_pipeline(
 
     let mut notes = Vec::with_capacity(total);
     for (i, chunk) in chunks.iter().enumerate() {
-        emit_progress("chunk", i + 1, total);
+        run.emit_progress("chunk", i + 1, total);
         let prompt = chunk_prompt(mode, is_pl, i + 1, total);
-        let note = chat(app, cancel_flag, backend, backend_label, &prompt, chunk, false).await?;
+        let note = chat(run, backend, backend_label, &prompt, chunk, false).await?;
         notes.push(format!("### {} {}/{}\n{}", if is_pl { "Fragment" } else { "Part" }, i + 1, total, note.trim()));
     }
 
-    emit_progress("combine", total, total);
+    run.emit_progress("combine", total, total);
     let combined = format!("{}{}", combine_intro(is_pl, total), notes.join("\n\n"));
-    chat(app, cancel_flag, backend, backend_label, system, &combined, true).await
-}
-
-fn emit_chunk(app: &AppHandle, chunk: &str, done: bool, backend: &str) {
-    let _ = app.emit(
-        "ai-summary-chunk",
-        SummaryChunkPayload {
-            chunk: chunk.to_string(),
-            done,
-            backend: backend.to_string(),
-        },
-    );
+    chat(run, backend, backend_label, system, &combined, true).await
 }
 
 /// Jedno żądanie czatu ze strumieniowaniem. `emit` = wysyłaj fragmenty do UI.
 async fn chat(
-    app: &AppHandle,
-    cancel_flag: &AtomicBool,
+    run: &Run,
     backend: &LlmBackend,
     backend_label: &str,
     system: &str,
     user: &str,
     emit: bool,
 ) -> Result<String> {
-    if cancel_flag.load(Ordering::SeqCst) {
-        return Err(anyhow!("Przetwarzanie AI anulowane przez użytkownika."));
+    if run.is_cancelled() {
+        return Err(cancelled_error());
     }
 
     let client = reqwest::Client::builder()
@@ -626,12 +664,13 @@ async fn chat(
         ),
     };
 
-    let resp = client
-        .post(url)
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| anyhow!("Błąd połączenia z lokalnym LLM: {e}"))?;
+    // Porzucenie żądania zamyka połączenie — serwer LLM przerywa generowanie.
+    let resp = tokio::select! {
+        r = client.post(url).json(&payload).send() => {
+            r.map_err(|e| anyhow!("Błąd połączenia z lokalnym LLM: {e}"))?
+        }
+        _ = until_cancelled(&run.cancel_flag) => return Err(cancelled_error()),
+    };
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -644,10 +683,12 @@ async fn chat(
     let mut line_buf: Vec<u8> = Vec::new();
     let mut stream = resp.bytes_stream();
 
-    while let Some(chunk) = stream.next().await {
-        if cancel_flag.load(Ordering::SeqCst) {
-            return Err(anyhow!("Przetwarzanie AI anulowane przez użytkownika."));
-        }
+    loop {
+        let next = tokio::select! {
+            n = stream.next() => n,
+            _ = until_cancelled(&run.cancel_flag) => return Err(cancelled_error()),
+        };
+        let Some(chunk) = next else { break };
         let chunk = chunk.map_err(|e| anyhow!("Błąd strumienia odpowiedzi: {e}"))?;
         line_buf.extend_from_slice(&chunk);
 
@@ -673,7 +714,7 @@ async fn chat(
                 if !delta.is_empty() {
                     full_output.push_str(&delta);
                     if emit {
-                        emit_chunk(app, &delta, false, backend_label);
+                        run.emit_chunk(&delta, false, backend_label);
                     }
                 }
             }
@@ -719,6 +760,20 @@ fn parse_openai_sse_line(line: &str) -> SseLine {
 #[cfg(test)]
 mod pipeline_tests {
     use super::*;
+
+    #[test]
+    fn new_run_cancels_previous_and_keeps_own_flag() {
+        let state = SummarizeState::default();
+        let first = state.begin_run();
+        let second = state.begin_run();
+        assert!(first.load(Ordering::SeqCst), "nowe uruchomienie anuluje poprzednie");
+        assert!(!second.load(Ordering::SeqCst));
+        // Kolejne uruchomienie nie może „odanulować” starego zadania.
+        let third = state.begin_run();
+        assert!(first.load(Ordering::SeqCst) && second.load(Ordering::SeqCst));
+        state.cancel_current();
+        assert!(third.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn short_text_is_one_chunk() {

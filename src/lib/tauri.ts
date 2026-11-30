@@ -159,12 +159,15 @@ export function activeLlmLabel(status: LlmBackendStatus | null): { model: string
 }
 
 export type SummaryChunkPayload = {
+  /** Identyfikator uruchomienia (z `summarizeTranscript`) — odrzucamy stare. */
+  run_id: number;
   chunk: string;
   done: boolean;
   backend: string;
 };
 
 export type SummaryProgressPayload = {
+  run_id: number;
   phase: "chunk" | "combine";
   step: number;
   total: number;
@@ -179,12 +182,13 @@ export async function checkLlmBackend(preferredLlmId?: string): Promise<LlmBacke
 }
 
 export async function summarizeTranscript(
+  runId: number,
   text: string,
   mode: SummaryMode,
   language: string,
   preferredLlmId?: string
 ): Promise<string> {
-  return invoke<string>("summarize_transcript", { text, mode, language, preferredLlmId });
+  return invoke<string>("summarize_transcript", { runId, text, mode, language, preferredLlmId });
 }
 
 export async function cancelSummary(): Promise<void> {
