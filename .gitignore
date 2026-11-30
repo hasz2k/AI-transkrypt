@@ -103,6 +103,7 @@ coverage/
 .nyc_output/
 
 *.zip
+*.tar.gz
 src-tauri/binaries/llama-server-*
 src-tauri/binaries/ai-transkrypt-llama-server-*
 src-tauri/resources/llama-libs/
