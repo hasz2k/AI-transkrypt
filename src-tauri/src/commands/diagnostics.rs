@@ -3,7 +3,7 @@ use std::process::Command;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_shell::ShellExt;
 
-use crate::commands::summarize::{detect_ollama_model, llama_lib_dirs, SIDECAR_NAME};
+use crate::commands::summarize::{detect_ollama_model, llama_lib_dirs, llama_lib_env, SIDECAR_NAME};
 
 fn run_cmd(bin: &str, args: &[&str]) -> String {
     Command::new(bin)
@@ -49,11 +49,10 @@ async fn llama_server_info(app: &AppHandle) -> String {
             .map_err(|e| format!("brak sidecara: {e}"))?
             .args(args);
         if let Some(first) = lib_dirs.first() {
-            let joined = std::env::join_paths(&lib_dirs).map_err(|e| e.to_string())?;
-            cmd = cmd
-                .current_dir(first)
-                .env("LD_LIBRARY_PATH", &joined)
-                .env("DYLD_LIBRARY_PATH", &joined);
+            cmd = cmd.current_dir(first);
+            for (key, value) in llama_lib_env(&lib_dirs).map_err(|e| e.to_string())? {
+                cmd = cmd.env(key, value);
+            }
         }
         Ok(cmd)
     };

@@ -17,6 +17,7 @@ import {
   exportVtt,
   exportPdf,
   listModels,
+  captureSupported,
   listAudioSources,
   startSystemCapture,
   stopSystemCapture,
@@ -49,6 +50,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [language, setLanguage] = useState<string>(() => (lang === "pl" ? "pl" : ""));
   const [isRecording, setIsRecording] = useState(false);
+  const [canRecord, setCanRecord] = useState(true);
 
   const [audioSources, setAudioSources] = useState<AudioSource[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState<string>("default-system");
@@ -138,6 +140,9 @@ export default function App() {
   useEffect(() => {
     refreshModels();
     refreshLlmBackend();
+    captureSupported()
+    .then(setCanRecord)
+    .catch(() => {});
     listAudioSources()
     .then(setAudioSources)
     .catch(() => {});
@@ -381,7 +386,7 @@ export default function App() {
       </select>
     )}
 
-    {!isRecording ? (
+    {canRecord && (!isRecording ? (
       <button
       className="btn"
       disabled={isBusy}
@@ -396,7 +401,7 @@ export default function App() {
       >
       {lang === "pl" ? "⏹ Zatrzymaj nagrywanie" : "⏹ Stop recording"}
       </button>
-    )}
+    ))}
 
     {installedModels.length > 1 && (
       <select

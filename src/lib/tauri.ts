@@ -129,6 +129,10 @@ export async function deleteModel(modelId: string): Promise<void> {
   return invoke("delete_model", { modelId });
 }
 
+export async function captureSupported(): Promise<boolean> {
+  return invoke<boolean>("capture_supported");
+}
+
 export async function listAudioSources(): Promise<AudioSource[]> {
   return invoke<AudioSource[]>("list_audio_sources");
 }

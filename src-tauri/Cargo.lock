@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "ai-transkrypt"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "futures-util",

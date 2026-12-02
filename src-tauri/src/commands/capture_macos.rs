@@ -10,6 +10,8 @@ pub struct MacCaptureSession {
     pub writer: Arc<Mutex<Option<hound::WavWriter<BufWriter<File>>>>>,
 }
 
+pub const SUPPORTED: bool = true;
+
 pub struct CaptureState {
     pub session: Mutex<Option<MacCaptureSession>>,
     pub output_path: Mutex<Option<String>>,
