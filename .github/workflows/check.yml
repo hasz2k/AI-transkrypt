@@ -46,6 +46,12 @@ jobs:
           "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
           "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
 
+      # MSVC fails on paths over about 260 characters (whisper.cpp Vulkan build).
+      - name: Windows short build path
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '"CARGO_TARGET_DIR=C:\t" >> $env:GITHUB_ENV'
+
       - run: npm ci
       - run: npm run build
 

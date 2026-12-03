@@ -8,8 +8,9 @@ skrypt `fetch-llama.ps1`, sprawdzanie na GitHubie dla trzech systemów.
 
 ## Dalej
 1. Linux: pełny test aplikacji i nowe funkcje 0.4.0.
-2. macOS: build i test.
+2. macOS: test użytkownika 2026-12-03 wypadł dobrze. Do potwierdzenia: nagrywanie i asystent AI.
 3. Windows: lista w `docs/WINDOWS.md`.
 
 ## Znane problemy
-- Kod Windows nie był jeszcze kompilowany ani uruchamiany.
+- Windows: build na GitHubie zatrzymał się na za długiej ścieżce (260 znaków). Poprawka: `CARGO_TARGET_DIR=C:\t`.
+- Aplikacja nie była jeszcze uruchamiana na Windowsie.

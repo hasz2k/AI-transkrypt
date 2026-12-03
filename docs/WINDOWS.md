@@ -18,6 +18,7 @@ Zainstaluj też sterownik karty ze strony producenta. Po instalacji otwórz nowy
 Jeśli build nie widzi `libclang`, ustaw `LIBCLANG_PATH=C:\Program Files\LLVM\bin`.
 Zmienna `VULKAN_SDK` musi być ustawiona.
 Użyj krótkiej ścieżki, np. `C:\dev\AI-transkrypt`. Długie ścieżki psują build whisper.cpp.
+Ustaw też krótki folder budowania (raz, potem otwórz nowy terminal): `setx CARGO_TARGET_DIR C:\t`
 
 ## Pierwsze uruchomienie
 ```powershell
