@@ -1,11 +1,13 @@
 # Jedna gałąź, trzy systemy
 
-Wersja 0.4.0 powstaje na gałęzi `feat/v0.4.0`. Kolejność prac: **Linux → macOS → Windows**.
+Wersja 0.4.5 powstaje na gałęzi `feat/v0.4.5`. Kolejność prac: **Linux → macOS → Windows**.
+Co robić: `docs/PLAN.md`. Stan bieżący: `docs/HANDOFF.md`.
 Kod przenosimy tylko przez Git. Nie kopiujemy folderu projektu między systemami.
 
 ## Zaczynasz pracę
 ```
-git switch feat/v0.4.0
+git fetch
+git switch feat/v0.4.5
 git pull --ff-only
 npm ci
 ```

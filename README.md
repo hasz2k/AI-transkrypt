@@ -229,11 +229,18 @@ AI Transkrypt follows an **Open Core** model: the core desktop app stays free an
   - [x] Summaries, decisions & action items and text cleanup, fully local (llama.cpp sidecar or Ollama)
   - [x] AI model manager with Qwen 2.5 and Polish Bielik models
   - [x] First-launch model selection based on available RAM / VRAM
-- [x] **Phase 4 — v0.4.0: Windows** *(current)*
+- [x] **Phase 4 — v0.4.0: Windows**
   - [x] Official Windows (x64) installer with Vulkan acceleration
   - [x] System audio and microphone capture via WASAPI
-- [ ] **Next**
+- [ ] **Phase 5 — v0.4.5: Meetings & library** *(in progress)*
+  - [ ] Record microphone and system audio at the same time
   - [ ] Speaker diarization
+  - [ ] Transcript history with search
+  - [ ] Queue of many files
+  - [ ] Vocabulary for names and terms
+  - [ ] Word-level timestamps
+  - [ ] DOCX export
+  - [ ] Automatic updates
 
 ### 🐛 Reporting bugs
 
@@ -463,11 +470,18 @@ Projekt rozwijany jest w modelu **Open Core**: podstawowa wersja desktopowa pozo
   - [x] Streszczenia, decyzje i zadania oraz redakcja tekstu, w pełni lokalnie (sidecar llama.cpp albo Ollama)
   - [x] Menedżer modeli AI z modelami Qwen 2.5 i polskim Bielikiem
   - [x] Wybór modeli przy pierwszym uruchomieniu na podstawie dostępnej pamięci RAM / VRAM
-- [x] **Faza 4 — v0.4.0: Windows** *(aktualna)*
+- [x] **Faza 4 — v0.4.0: Windows**
   - [x] Oficjalny instalator dla Windows (x64) z akceleracją Vulkan
   - [x] Nagrywanie dźwięku systemowego i mikrofonu przez WASAPI
-- [ ] **Dalej**
+- [ ] **Faza 5 — v0.4.5: spotkania i biblioteka** *(w trakcie)*
+  - [ ] Nagrywanie mikrofonu i dźwięku systemowego naraz
   - [ ] Rozpoznawanie mówców (diaryzacja)
+  - [ ] Historia transkrypcji z wyszukiwaniem
+  - [ ] Kolejka wielu plików
+  - [ ] Słownik nazw i terminów
+  - [ ] Znaczniki czasu dla pojedynczych słów
+  - [ ] Eksport DOCX
+  - [ ] Automatyczne aktualizacje
 
 ### 🐛 Zgłaszanie błędów
 

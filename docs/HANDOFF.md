@@ -1,39 +1,27 @@
-# Stan prac nad 0.4.0
+# Stan prac nad 0.4.5
 
 Przeczytaj to na początku sesji, zaktualizuj na końcu.
+Plan i lista kroków: `docs/PLAN.md`. Jak pracować na trzech systemach: `docs/WORKFLOW.md`.
 
-## Etap: paczki do wydania
-Zrobione: gałąź, wersja 0.4.0, końce linii, DLL llama.cpp, skrypt `fetch-llama.ps1`,
-sprawdzanie na GitHubie dla trzech systemów, port na Windows (nagrywanie WASAPI,
-RAM/VRAM, diagnostyka, biblioteki Visual C++), README zaktualizowane do 0.4.0.
+## Gdzie jesteśmy (2026-12-05)
+- v0.4.0 wydane (tag `v0.4.0`, `main`). Gałąź `feat/v0.4.0` usunięta.
+- Gałąź robocza: `feat/v0.4.5`, utworzona z `main`.
+- Etap: start. Żaden krok z `docs/PLAN.md` nie jest jeszcze zaczęty.
 
-## Stan systemów (2026-12-05)
-| System | Paczka 0.4.0 | Co dalej |
-|---|---|---|
-| Linux | gotowa (deb, rpm, AppImage, pacman, tar.gz) | nic |
-| macOS | gotowa (dmg, SHA-256 niżej) | nic, **Mac skończył** |
-| Windows | instalator gotowy | na później (nie blokuje 0.4.0): mikrofon i Windows 11 (`docs/WINDOWS.md`) |
-
-Wydanie v0.4.0: użytkownik zdecydował 2026-12-05, że otwarte punkty Windows nie blokują.
-Nie rób tagu, wydania ani merge do `main` bez polecenia użytkownika.
-Jeśli przed wydaniem zmieni się kod, paczki trzeba zbudować ponownie na wszystkich trzech systemach.
-
-## Dalej
-1. Linux: paczki 0.4.0 zbudowane 2026-12-05 (deb, rpm, AppImage, pacman, tar.gz).
-2. macOS: test 0.4.0 zrobiony 2026-12-05 na Apple M1 (macOS 27.3), według `docs/MAC.md`.
-   - `npm run build` i `cargo test` (23 testy) przechodzą, bez ostrzeżeń.
-   - Tryb deweloperski: baner 0.4.0, pamięć na ekranie wyboru modeli, transkrypcja na Metal,
-     komunikat o pierwszej transkrypcji (tylko raz), nagrywanie ScreenCaptureKit i jego transkrypcja,
-     asystent AI z przerywaniem, eksport TXT/SRT/VTT/PDF, raport diagnostyczny: działają.
-   - Tekst komunikatu o pierwszej transkrypcji zostaje bez zmian (decyzja użytkownika).
-   - dmg zbudowany: `ai-transkrypt_0.4.0_aarch64.dmg` (18,7 MB, macOS 13.0+),
-     SHA-256 `f79a20f555f5417c6313e405f3a2b1aa369dd6c03c6dc900b11b1bab4938f11f`.
-     Zainstalowana wersja w `/Applications` działa. Plik dmg jest u użytkownika, nie w repo.
-3. Windows: działa, instalator zbudowany 2026-12-05. Otwarte punkty w `docs/WINDOWS.md`.
-4. Wydanie v0.4.0: wszystkie paczki naraz (Linux: deb, rpm, AppImage, tar.gz; macOS: dmg;
-   Windows: setup.exe) oraz `ai-transkrypt-0.4.0-src.tar.gz` z tagu.
+## Stan systemów
+| System | Co teraz |
+|---|---|
+| Linux | zaczyna krok 1 (znaczniki czasu słów) |
+| macOS | nic do zrobienia. Czeka, aż Linux oznaczy kroki jako ✅ w `docs/PLAN.md` |
+| Windows | nic do zrobienia. Czeka jak macOS. Zaległe: test mikrofonu i Windows 11 (`docs/WINDOWS.md`) |
 
 ## Znane problemy
-- Windows: za długa ścieżka naprawiona przez `CARGO_TARGET_DIR=C:\t`; test na GitHubie przeszedł (5b96749).
+- Windows: za długa ścieżka przy budowaniu. Rozwiązanie: `CARGO_TARGET_DIR=C:\t`.
 - Windows: mikrofon i Windows 11 nie były jeszcze testowane.
-- macOS: `hdiutil create` raz zgłosił „Resource busy” przy tworzeniu dmg; ponowienie `npm run tauri build -- --bundles dmg` pomogło.
+- macOS: `hdiutil create` raz zgłosił „Resource busy” przy tworzeniu dmg.
+  Ponowienie `npm run tauri build -- --bundles dmg` pomogło.
+- Workflow `build-macos.yml` w GitHub Actions nie działa od 2026-11-30. dmg budujemy lokalnie na Macu.
+
+## Historia
+- v0.4.0 (2026-12-05): Linux, macOS (M1) i Windows 10 przetestowane. Wyniki z Maca i sumy SHA-256 są w historii gita
+  tego pliku (commit `c42de99`).
