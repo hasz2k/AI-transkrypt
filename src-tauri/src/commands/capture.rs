@@ -16,7 +16,11 @@ mod platform;
 #[path = "capture_macos.rs"]
 mod platform;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "windows")]
+#[path = "capture_windows.rs"]
+mod platform;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 #[path = "capture_unsupported.rs"]
 mod platform;
 

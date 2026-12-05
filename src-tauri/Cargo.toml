@@ -39,7 +39,10 @@ tauri-plugin-clipboard-manager = "2"
 whisper-rs = { version = "0.16.0", features = ["vulkan"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Graphics_Dxgi", "Win32_System_SystemInformation"] }
 whisper-rs = { version = "0.16.0", features = ["vulkan"] }
+cpal = "0.18.2"
+hound = "3.5.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = { version = "0.16.0", features = ["metal"] }

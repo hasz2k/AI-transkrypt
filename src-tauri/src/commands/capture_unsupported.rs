@@ -1,4 +1,4 @@
-//! Systemy bez nagrywania (na razie Windows). Interfejs ukrywa przycisk, gdy `SUPPORTED` = false.
+//! Systemy bez nagrywania (inne niż Linux, macOS i Windows). Interfejs ukrywa przycisk, gdy `SUPPORTED` = false.
 use super::AudioSource;
 use tauri::State;
 
