@@ -16,7 +16,21 @@ mod platform;
 #[path = "capture_macos.rs"]
 mod platform;
 
+#[cfg(target_os = "windows")]
+#[path = "capture_windows.rs"]
+mod platform;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[path = "capture_unsupported.rs"]
+mod platform;
+
 pub use platform::CaptureState;
+
+/// Czy ten system obsługuje nagrywanie (interfejs ukrywa przycisk, gdy nie).
+#[tauri::command]
+pub fn capture_supported() -> bool {
+    platform::SUPPORTED
+}
 
 #[tauri::command]
 pub fn list_audio_sources() -> Result<Vec<AudioSource>, String> {

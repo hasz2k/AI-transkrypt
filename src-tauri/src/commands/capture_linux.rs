@@ -3,6 +3,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use tauri::State;
 
+pub const SUPPORTED: bool = true;
+
 pub struct CaptureState {
     pub recorder: Mutex<Option<Child>>,
     pub output_path: Mutex<Option<String>>,

@@ -17,6 +17,7 @@ import {
   exportVtt,
   exportPdf,
   listModels,
+  captureSupported,
   listAudioSources,
   startSystemCapture,
   stopSystemCapture,
@@ -37,6 +38,8 @@ const ACTIVE_MODEL_STORAGE_KEY = "ai-transkrypt.active-model";
 const ACTIVE_LLM_STORAGE_KEY = "ai-transkrypt.active-llm-model";
 /** Ekran wyboru modeli z wymaganiami pamięci — raz, także po aktualizacji z ≤ v0.3.0. */
 const SETUP_DONE_STORAGE_KEY = "ai-transkrypt.setup-done";
+// Pierwsza transkrypcja na karcie trwa dłużej: sterownik przygotowuje shadery i zapamiętuje je na później.
+const FIRST_TRANSCRIPTION_DONE_KEY = "ai-transkrypt.first-transcription-done";
 
 export default function App() {
   const { t, lang, setLang } = useLanguage();
@@ -49,6 +52,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [language, setLanguage] = useState<string>(() => (lang === "pl" ? "pl" : ""));
   const [isRecording, setIsRecording] = useState(false);
+  const [canRecord, setCanRecord] = useState(true);
 
   const [audioSources, setAudioSources] = useState<AudioSource[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState<string>("default-system");
@@ -63,6 +67,13 @@ export default function App() {
   });
   const [modelReady, setModelReady] = useState<boolean | null>(null);
   const [showModelManager, setShowModelManager] = useState(false);
+  const [firstTranscriptionDone, setFirstTranscriptionDone] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(FIRST_TRANSCRIPTION_DONE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [setupDone, setSetupDone] = useState<boolean>(() => {
     try {
       return localStorage.getItem(SETUP_DONE_STORAGE_KEY) === "1";
@@ -138,6 +149,9 @@ export default function App() {
   useEffect(() => {
     refreshModels();
     refreshLlmBackend();
+    captureSupported()
+    .then(setCanRecord)
+    .catch(() => {});
     listAudioSources()
     .then(setAudioSources)
     .catch(() => {});
@@ -212,6 +226,14 @@ export default function App() {
       setText(result.text);
       setSegments(result.segments);
       setStatus("done");
+      if (!firstTranscriptionDone) {
+        setFirstTranscriptionDone(true);
+        try {
+          localStorage.setItem(FIRST_TRANSCRIPTION_DONE_KEY, "1");
+        } catch {
+          // brak localStorage: komunikat pokaże się ponownie, to nieszkodliwe
+        }
+      }
     } catch (e: any) {
       if (currentTaskId.current !== taskId) return;
       setStatus("error");
@@ -381,7 +403,7 @@ export default function App() {
       </select>
     )}
 
-    {!isRecording ? (
+    {canRecord && (!isRecording ? (
       <button
       className="btn"
       disabled={isBusy}
@@ -396,7 +418,7 @@ export default function App() {
       >
       {lang === "pl" ? "⏹ Zatrzymaj nagrywanie" : "⏹ Stop recording"}
       </button>
-    )}
+    ))}
 
     {installedModels.length > 1 && (
       <select
@@ -464,6 +486,10 @@ export default function App() {
       progress={progress}
       label={t("progressLabel")}
       />
+    )}
+
+    {status === "transcribing" && !firstTranscriptionDone && (
+      <div className="progress__hint">{t("firstTranscriptionHint")}</div>
     )}
 
     {status === "cancelled" && (

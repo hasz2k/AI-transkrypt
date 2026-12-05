@@ -35,6 +35,7 @@ pub fn run() {
             commands::model::list_llm_models,
             commands::model::download_model,
             commands::model::delete_model,
+            commands::capture::capture_supported,
             commands::capture::list_audio_sources,
             commands::capture::start_system_capture,
             commands::capture::stop_system_capture,

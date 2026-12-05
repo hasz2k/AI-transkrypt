@@ -107,3 +107,4 @@ coverage/
 src-tauri/binaries/llama-server-*
 src-tauri/binaries/ai-transkrypt-llama-server-*
 src-tauri/resources/llama-libs/
+src-tauri/resources/vcruntime/

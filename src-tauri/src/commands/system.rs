@@ -108,7 +108,19 @@ fn total_ram_bytes() -> Option<u64> {
     (rc == 0 && size > 0).then_some(size)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "windows")]
+fn total_ram_bytes() -> Option<u64> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: struktura jest poprawna, a dwLength zawiera jej rozmiar.
+    unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+    (status.ullTotalPhys > 0).then_some(status.ullTotalPhys)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn total_ram_bytes() -> Option<u64> {
     None
 }
@@ -141,7 +153,27 @@ fn gpu_vram_bytes() -> Option<u64> {
     amd.max(nvidia)
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Największa pamięć VRAM osobnej karty zgłaszana przez DXGI.
+#[cfg(target_os = "windows")]
+fn gpu_vram_bytes() -> Option<u64> {
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+    };
+    // SAFETY: fabryka i karty to obiekty COM zwalniane automatycznie przez `windows`.
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        (0..)
+            .map_while(|i| factory.EnumAdapters1(i).ok())
+            .filter_map(|a| a.GetDesc1().ok())
+            .filter(|d| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+            .map(|d| d.DedicatedVideoMemory as u64)
+            // Zintegrowane GPU zgłaszają mały „VRAM” wycięty z RAM — pomijamy.
+            .filter(|&b| b >= 2 * 1024 * 1024 * 1024)
+            .max()
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn gpu_vram_bytes() -> Option<u64> {
     None
 }
@@ -187,7 +219,7 @@ mod tests {
 
     #[test]
     fn reads_real_ram_on_supported_platforms() {
-        if cfg!(any(target_os = "linux", target_os = "macos")) {
+        if cfg!(any(target_os = "linux", target_os = "macos", target_os = "windows")) {
             assert!(system_info().ram_gb > 0.5);
         }
     }

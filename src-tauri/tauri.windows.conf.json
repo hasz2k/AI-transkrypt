@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["nsis"],
+    "resources": {
+      "resources/fonts/Inter-Regular.ttf": "resources/fonts/Inter-Regular.ttf",
+      "resources/llama-libs/*": "resources/llama-libs/",
+      "resources/vcruntime/*": "./"
+    }
+  }
+}

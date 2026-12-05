@@ -1,0 +1,8 @@
+# Te same końce linii na Linuksie, macOS i Windowsie.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.ico binary
+*.icns binary
+*.ttf binary

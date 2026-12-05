@@ -3,7 +3,7 @@ use std::process::Command;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_shell::ShellExt;
 
-use crate::commands::summarize::{detect_ollama_model, llama_lib_dirs, SIDECAR_NAME};
+use crate::commands::summarize::{detect_ollama_model, llama_lib_dirs, llama_lib_env, SIDECAR_NAME};
 
 fn run_cmd(bin: &str, args: &[&str]) -> String {
     Command::new(bin)
@@ -14,6 +14,138 @@ fn run_cmd(bin: &str, args: &[&str]) -> String {
     .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
     .filter(|s| !s.is_empty())
     .unwrap_or_else(|| "brak / niedostępne".to_string())
+}
+
+/// Dane diagnostyczne Windows bez uruchamiania zewnętrznych programów
+/// (rejestr, DXGI, WASAPI), więc nie mignie okno konsoli.
+#[cfg(target_os = "windows")]
+mod windows_info {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::System::Registry::{
+        RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    };
+
+    const CURRENT_VERSION: PCWSTR = w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+
+    fn reg_string(name: PCWSTR) -> Option<String> {
+        let mut buf = [0u16; 256];
+        let mut size = (buf.len() * 2) as u32;
+        // SAFETY: bufor i jego rozmiar w bajtach są poprawne przez całe wywołanie.
+        let err = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                CURRENT_VERSION,
+                name,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+        };
+        if err.is_err() {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len])).filter(|s| !s.is_empty())
+    }
+
+    fn reg_dword(name: PCWSTR) -> Option<u32> {
+        let mut value = 0u32;
+        let mut size = 4u32;
+        // SAFETY: zapis 4 bajtów do lokalnej zmiennej u32.
+        let err = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                CURRENT_VERSION,
+                name,
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&mut value as *mut u32).cast()),
+                Some(&mut size),
+            )
+        };
+        err.is_ok().then_some(value)
+    }
+
+    /// Np. „Windows 10 Pro 22H2 (build 19045.6456)”.
+    pub fn os_version() -> String {
+        let build = reg_string(w!("CurrentBuildNumber"))
+            .or_else(|| reg_string(w!("CurrentBuild")));
+        let mut product = reg_string(w!("ProductName")).unwrap_or_else(|| "Windows".into());
+        // Windows 11 nadal wpisuje w ProductName „Windows 10”; rozpoznajemy go po numerze buildu.
+        if build.as_deref().and_then(|b| b.parse::<u32>().ok()).is_some_and(|b| b >= 22000) {
+            product = product.replacen("Windows 10", "Windows 11", 1);
+        }
+        let mut out = product;
+        if let Some(display) = reg_string(w!("DisplayVersion")) {
+            out.push(' ');
+            out.push_str(&display);
+        }
+        if let Some(build) = build {
+            match reg_dword(w!("UBR")) {
+                Some(ubr) => out.push_str(&format!(" (build {build}.{ubr})")),
+                None => out.push_str(&format!(" (build {build})")),
+            }
+        }
+        out
+    }
+
+    /// Karty graficzne z DXGI z własną pamięcią, np. „Radeon RX 5500 XT (8 GB VRAM)”.
+    pub fn gpus() -> String {
+        use windows::Win32::Graphics::Dxgi::{
+            CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+        };
+        // SAFETY: obiekty COM zwalniane automatycznie przez `windows`.
+        let names: Vec<String> = unsafe {
+            let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+                return "brak / niedostępne".to_string();
+            };
+            (0..)
+                .map_while(|i| factory.EnumAdapters1(i).ok())
+                .filter_map(|a| a.GetDesc1().ok())
+                .filter(|d| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+                .map(|d| {
+                    let len = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
+                    let name = String::from_utf16_lossy(&d.Description[..len]).trim().to_string();
+                    let vram_mb = d.DedicatedVideoMemory as u64 / (1024 * 1024);
+                    format!("{name} ({vram_mb} MB VRAM)")
+                })
+                .collect()
+        };
+        if names.is_empty() {
+            "brak / niedostępne".to_string()
+        } else {
+            names.join(" | ")
+        }
+    }
+
+    /// Domyślne urządzenia WASAPI (to samo API, którego używa nagrywanie).
+    pub fn audio() -> String {
+        let host = cpal::default_host();
+        let name = |d: Option<cpal::Device>| {
+            d.and_then(|d| d.description().ok().map(|x| x.name().to_string()))
+                .unwrap_or_else(|| "brak".to_string())
+        };
+        format!(
+            "WASAPI; wyjście: {}; mikrofon: {}",
+            name(host.default_output_device()),
+            name(host.default_input_device())
+        )
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod windows_info {
+    pub fn os_version() -> String {
+        "n/d".to_string()
+    }
+    pub fn gpus() -> String {
+        "n/d".to_string()
+    }
+    pub fn audio() -> String {
+        "n/d".to_string()
+    }
 }
 
 fn find_bin_models(dir: &Path) -> Vec<(String, u64)> {
@@ -49,11 +181,10 @@ async fn llama_server_info(app: &AppHandle) -> String {
             .map_err(|e| format!("brak sidecara: {e}"))?
             .args(args);
         if let Some(first) = lib_dirs.first() {
-            let joined = std::env::join_paths(&lib_dirs).map_err(|e| e.to_string())?;
-            cmd = cmd
-                .current_dir(first)
-                .env("LD_LIBRARY_PATH", &joined)
-                .env("DYLD_LIBRARY_PATH", &joined);
+            cmd = cmd.current_dir(first);
+            for (key, value) in llama_lib_env(&lib_dirs).map_err(|e| e.to_string())? {
+                cmd = cmd.env(key, value);
+            }
         }
         Ok(cmd)
     };
@@ -106,12 +237,16 @@ pub async fn get_diagnostic_logs(app: AppHandle) -> Result<String, String> {
 
     let session_type = if cfg!(target_os = "macos") {
         "Aqua (Quartz)".to_string()
+    } else if cfg!(target_os = "windows") {
+        std::env::var("SESSIONNAME").unwrap_or_else(|_| "unknown".into())
     } else {
         std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown".into())
     };
 
     let desktop = if cfg!(target_os = "macos") {
         "macOS Desktop".to_string()
+    } else if cfg!(target_os = "windows") {
+        "Windows Desktop".to_string()
     } else {
         std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "unknown".into())
     };
@@ -123,7 +258,7 @@ pub async fn get_diagnostic_logs(app: AppHandle) -> Result<String, String> {
         let build = run_cmd("sw_vers", &["-buildVersion"]);
         format!("macOS {} ({})", ver, build)
     } else {
-        "Windows".to_string()
+        windows_info::os_version()
     };
 
     let gpu_info = if cfg!(target_os = "linux") {
@@ -140,7 +275,7 @@ pub async fn get_diagnostic_logs(app: AppHandle) -> Result<String, String> {
         let chip = run_cmd("sysctl", &["-n", "machdep.cpu.brand_string"]);
         format!("{} (Metal)", chip)
     } else {
-        "n/d".to_string()
+        windows_info::gpus()
     };
 
     let audio_server = if cfg!(target_os = "linux") {
@@ -152,7 +287,7 @@ pub async fn get_diagnostic_logs(app: AppHandle) -> Result<String, String> {
     } else if cfg!(target_os = "macos") {
         "CoreAudio / ScreenCaptureKit".to_string()
     } else {
-        "n/d".to_string()
+        windows_info::audio()
     };
 
     let model_status = match app.path().app_data_dir() {

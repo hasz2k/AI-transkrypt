@@ -2,6 +2,7 @@ use anyhow::{anyhow, Result};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -393,10 +394,39 @@ pub(crate) fn llama_lib_dirs(app: &AppHandle) -> Vec<PathBuf> {
 
     dirs.into_iter()
         .filter(|d| {
-            d.join("libllama-server-impl.so").exists() || d.join("libllama-server-impl.dylib").exists()
+            ["libllama-server-impl.so", "libllama-server-impl.dylib", "llama-server-impl.dll"]
+                .iter()
+                .any(|lib| d.join(lib).exists())
         })
         .filter_map(|d| d.canonicalize().ok())
+        .map(strip_verbatim_prefix)
         .collect()
+}
+
+/// Windows: `canonicalize` zwraca ścieżkę `\\?\C:\…`, której proces nie może użyć
+/// jako katalogu roboczego. Na innych systemach nic nie zmienia.
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    if !cfg!(windows) {
+        return path;
+    }
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+/// Zmienne środowiskowe, dzięki którym sidecar znajdzie biblioteki llama.cpp.
+/// Windows szuka DLL w PATH, Linux i macOS w *_LIBRARY_PATH.
+pub(crate) fn llama_lib_env(lib_dirs: &[PathBuf]) -> Result<Vec<(&'static str, OsString)>> {
+    let joined = std::env::join_paths(lib_dirs)?;
+    if cfg!(windows) {
+        let system = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            lib_dirs.iter().cloned().chain(std::env::split_paths(&system)),
+        )?;
+        return Ok(vec![("PATH", path)]);
+    }
+    Ok(vec![("LD_LIBRARY_PATH", joined.clone()), ("DYLD_LIBRARY_PATH", joined)])
 }
 
 /// Wolny port na loopbacku (żeby nie trafić health-checkiem w cudzy serwer).
@@ -502,13 +532,12 @@ async fn spawn_sidecar(
 
     let lib_dirs = llama_lib_dirs(app);
     if let Some(first) = lib_dirs.first() {
-        let joined = std::env::join_paths(&lib_dirs)?;
         // ggml ładuje backendy (CPU/Vulkan) dynamicznie m.in. z katalogu roboczego,
         // więc bez current_dir sidecar nie widzi żadnego urządzenia.
-        cmd = cmd
-            .current_dir(first)
-            .env("LD_LIBRARY_PATH", &joined)
-            .env("DYLD_LIBRARY_PATH", &joined);
+        cmd = cmd.current_dir(first);
+        for (key, value) in llama_lib_env(&lib_dirs)? {
+            cmd = cmd.env(key, value);
+        }
     }
 
     let (mut rx, child) = cmd
