@@ -8,8 +8,9 @@ sprawdzanie na GitHubie dla trzech systemów, port na Windows (nagrywanie WASAPI
 RAM/VRAM, diagnostyka, biblioteki Visual C++), README zaktualizowane do 0.4.0.
 
 ## Dalej
-1. Linux: test użytkownika 2026-12-03: wszystko działa. Zostały nowe funkcje 0.4.0.
+1. Linux: paczki 0.4.0 zbudowane 2026-12-05 (deb, rpm, AppImage, pacman, tar.gz).
 2. macOS: test użytkownika 2026-12-03: nagrywanie dźwięku, transkrypcja z plików i asystent AI (np. streszczenia) działają.
+   Teraz: test po zmianach i build dmg 0.4.0, instrukcja w `docs/MAC.md`.
 3. Windows: działa, instalator zbudowany 2026-12-05. Otwarte punkty w `docs/WINDOWS.md`.
 4. Wydanie v0.4.0: wszystkie paczki naraz (Linux: deb, rpm, AppImage, tar.gz; macOS: dmg;
    Windows: setup.exe) oraz `ai-transkrypt-0.4.0-src.tar.gz` z tagu.
