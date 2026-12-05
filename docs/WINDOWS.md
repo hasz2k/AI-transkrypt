@@ -24,7 +24,7 @@ Ustaw też krótki folder budowania (raz, potem otwórz nowy terminal): `setx CA
 ```powershell
 git clone https://github.com/hasz2k/AI-transkrypt.git C:\dev\AI-transkrypt
 cd C:\dev\AI-transkrypt
-git switch feat/v0.4.0
+git switch feat/v0.4.5
 npm ci
 powershell -ExecutionPolicy Bypass -File scripts\fetch-llama.ps1
 npm run tauri dev
