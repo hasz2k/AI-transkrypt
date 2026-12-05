@@ -1,5 +1,9 @@
 # macOS: zadanie dla v0.4.0
 
+> **ZROBIONE 2026-12-05.** Test i dmg 0.4.0 gotowe, wyniki i SHA-256 w `docs/HANDOFF.md`.
+> Na Macu nie ma nic do zrobienia, chyba że kod zmieni się przed wydaniem
+> (wtedy powtórz kroki 1–4 i podmień sumę w `docs/HANDOFF.md`).
+
 Dla Claude na Macu (Apple Silicon). Cel: sprawdzić gałąź `feat/v0.4.0` na macOS
 i zbudować `ai-transkrypt_0.4.0_aarch64.dmg`. **Nie rób wydania, tagu ani merge do `main`.**
 Wydanie v0.4.0 pójdzie później naraz z paczkami z Linuxa i Windows.
@@ -34,26 +38,26 @@ cd src-tauri && cargo test && cd ..
 ```
 Oba muszą przejść.
 
-## Krok 3: test w trybie deweloperskim (`npm run tauri dev`)
+## Krok 3: test w trybie deweloperskim (`npm run tauri dev`) — zrobione
 Użytkownik klika, Ty prowadzisz i zapisujesz wyniki.
-- [ ] Baner pokazuje wersję 0.4.0.
-- [ ] Ekran wyboru modeli: pokazuje sensowną ilość pamięci (na Apple Silicon RAM jest wspólny z GPU).
-- [ ] Transkrypcja pliku na Metal, np. `small`.
-- [ ] Komunikat o wolniejszej pierwszej transkrypcji: pojawia się przy pierwszej, znika przy kolejnych.
+- [x] Baner pokazuje wersję 0.4.0.
+- [x] Ekran wyboru modeli: pokazuje sensowną ilość pamięci (na Apple Silicon RAM jest wspólny z GPU).
+- [x] Transkrypcja pliku na Metal, np. `small`.
+- [x] Komunikat o wolniejszej pierwszej transkrypcji: pojawia się przy pierwszej, znika przy kolejnych.
       Oceń, czy jego treść pasuje do macOS. Jeśli nie, zaproponuj użytkownikowi zmianę tekstu, nie zmieniaj sam.
-- [ ] Nagrywanie dźwięku systemowego (ScreenCaptureKit) i transkrypcja nagrania.
-- [ ] Asystent AI (llama-server na Metal): streszczenie działa i można je przerwać.
-- [ ] Eksport TXT, SRT, VTT i PDF (polskie znaki w PDF).
-- [ ] Raport diagnostyczny kopiuje się poprawnie.
+- [x] Nagrywanie dźwięku systemowego (ScreenCaptureKit) i transkrypcja nagrania.
+- [x] Asystent AI (llama-server na Metal): streszczenie działa i można je przerwać.
+- [x] Eksport TXT, SRT, VTT i PDF (polskie znaki w PDF).
+- [x] Raport diagnostyczny kopiuje się poprawnie.
 
 ## Krok 4: paczka
 ```
 MACOSX_DEPLOYMENT_TARGET=13.0 CMAKE_OSX_DEPLOYMENT_TARGET=13.0 npm run tauri build
 ```
 dmg będzie w `src-tauri/target/release/bundle/dmg/ai-transkrypt_0.4.0_aarch64.dmg`.
-- [ ] Zamontuj dmg, przeciągnij aplikację do `/Applications`, uruchom `xattr -cr /Applications/ai-transkrypt.app`.
-- [ ] Zainstalowana aplikacja: transkrypcja, nagrywanie i asystent AI działają tak samo jak w trybie deweloperskim.
-- [ ] Podaj użytkownikowi ścieżkę do dmg i sumę `shasum -a 256`.
+- [x] Zamontuj dmg, przeciągnij aplikację do `/Applications`, uruchom `xattr -cr /Applications/ai-transkrypt.app`.
+- [x] Zainstalowana aplikacja: transkrypcja, nagrywanie i asystent AI działają tak samo jak w trybie deweloperskim.
+- [x] Podaj użytkownikowi ścieżkę do dmg i sumę `shasum -a 256`.
 
 ## Na koniec
 - Popraw błędy tylko na tej gałęzi, w osobnych commitach (po angielsku), i wypchnij je.

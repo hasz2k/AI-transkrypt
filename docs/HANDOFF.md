@@ -7,6 +7,17 @@ Zrobione: gałąź, wersja 0.4.0, końce linii, DLL llama.cpp, skrypt `fetch-lla
 sprawdzanie na GitHubie dla trzech systemów, port na Windows (nagrywanie WASAPI,
 RAM/VRAM, diagnostyka, biblioteki Visual C++), README zaktualizowane do 0.4.0.
 
+## Stan systemów (2026-12-05)
+| System | Paczka 0.4.0 | Co dalej |
+|---|---|---|
+| Linux | gotowa (deb, rpm, AppImage, pacman, tar.gz) | nic |
+| macOS | gotowa (dmg, SHA-256 niżej) | nic, **Mac skończył** |
+| Windows | instalator gotowy | otwarte: mikrofon i Windows 11 (`docs/WINDOWS.md`) |
+
+Następny krok: wydanie v0.4.0, gdy użytkownik zdecyduje, że otwarte punkty Windows nie blokują.
+Nie rób tagu, wydania ani merge do `main` bez polecenia użytkownika.
+Jeśli przed wydaniem zmieni się kod, paczki trzeba zbudować ponownie na wszystkich trzech systemach.
+
 ## Dalej
 1. Linux: paczki 0.4.0 zbudowane 2026-12-05 (deb, rpm, AppImage, pacman, tar.gz).
 2. macOS: test 0.4.0 zrobiony 2026-12-05 na Apple M1 (macOS 27.3), według `docs/MAC.md`.
