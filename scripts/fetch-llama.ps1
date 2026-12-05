@@ -48,3 +48,24 @@ try {
     & $sidecar --list-devices 2>&1 | ForEach-Object { "$_" }
 } finally { Pop-Location }
 Write-Host "==> Sidecar: $sidecar"
+
+# Microsoft Visual C++ runtime DLLs. ai-transkrypt.exe, llama-server and its DLLs need
+# MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll, which a clean Windows lacks.
+# Microsoft allows shipping them next to the app (app-local); tauri.windows.conf.json
+# puts them in the install folder beside ai-transkrypt.exe.
+$vcDir = Join-Path $root 'src-tauri\resources\vcruntime'
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+if (-not (Test-Path $vswhere)) { throw "vswhere.exe not found: install Visual Studio Build Tools (C++)" }
+$vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (-not $vsPath) { throw "Visual Studio with C++ tools not found" }
+$crt = Get-ChildItem (Join-Path $vsPath 'VC\Redist\MSVC') -Directory |
+    Where-Object { $_.Name -match '^\d+\.' } | Sort-Object { [version]$_.Name } -Descending |
+    ForEach-Object { Get-ChildItem (Join-Path $_.FullName 'x64') -Directory -Filter 'Microsoft.VC*.CRT' -ErrorAction SilentlyContinue } |
+    Select-Object -First 1
+if (-not $crt) { throw "VC++ redistributable folder (x64 Microsoft.VC*.CRT) not found under $vsPath" }
+New-Item -ItemType Directory -Force -Path $vcDir | Out-Null
+Get-ChildItem $vcDir -Filter '*.dll' | Remove-Item -Force
+foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+    Copy-Item (Join-Path $crt.FullName $dll) $vcDir -Force
+}
+Write-Host "==> VC++ runtime: $($crt.FullName) -> $vcDir"
