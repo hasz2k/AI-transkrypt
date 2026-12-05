@@ -6,7 +6,7 @@
 
 [![Version](https://img.shields.io/badge/version-0.2.1-orange.svg)](https://github.com/hasz2k/AI-transkrypt/releases)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20(Apple%20Silicon)-lightgrey.svg)](#-installation)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20(Apple%20Silicon)%20%7C%20Windows%20(x64)-lightgrey.svg)](#-installation)
 [![PayPal](https://img.shields.io/badge/PayPal-Support%20the%20project-00457C?logo=paypal&logoColor=white)](https://paypal.me/hasz2k)
 
 [English](#-english) · [Polski](#-polski)
@@ -41,8 +41,8 @@ Most transcription tools send your recordings to someone else's server. AI Trans
 | | |
 |---|---|
 | 🔒 **100% local** | Audio files and transcripts never leave your machine. |
-| ⚡ **Native GPU acceleration** | Fast inference via **Vulkan** on Linux (AMD/Intel, with CPU fallback; NVIDIA should work via Vulkan but is **not tested yet**) and **Metal** on macOS (Apple Silicon). |
-| 🎧 **System audio & microphone capture** | Record desktop audio (online meetings, browser, lectures) with one click. **Linux:** choose between system audio and microphone via PipeWire `pw-record` / `pactl`. **macOS:** native `ScreenCaptureKit` (macOS 13.0+, no virtual audio drivers needed). |
+| ⚡ **Native GPU acceleration** | Fast inference via **Vulkan** on Linux (AMD/Intel, with CPU fallback; NVIDIA should work via Vulkan but is **not tested yet**) **Metal** on macOS (Apple Silicon) and **Vulkan** on Windows. |
+| 🎧 **System audio & microphone capture** | Record desktop audio (online meetings, browser, lectures) with one click. **Linux:** choose between system audio and microphone via PipeWire `pw-record` / `pactl`. **macOS:** native `ScreenCaptureKit` (macOS 13.0+, no virtual audio drivers needed). **Windows:** WASAPI (system audio from any output device, or a microphone). |
 | 🧠 **Built-in model manager** | Download, switch and delete Whisper GGML models (`tiny`, `base`, `small`, `medium`, `large-v3-turbo`) right inside the app. |
 | 🎞️ **Wide format support** | `.wav` `.mp3` `.flac` `.ogg` `.m4a` `.mp4` `.mkv` `.webm`, decoded and resampled to 16 kHz mono in pure Rust. |
 | ⏱️ **Timestamps & multi-format export** | Timestamped transcript view and export to **TXT**, **SRT**, **VTT** or **PDF** (full Unicode / Polish diacritics support). |
@@ -52,7 +52,7 @@ Most transcription tools send your recordings to someone else's server. AI Trans
 
 ### 📦 Installation
 
-> Currently available for **Linux** and **macOS (Apple Silicon)**. Windows builds are planned for a future release.
+> Available for **Linux**, **macOS (Apple Silicon)** and, from **v0.4.0**, **Windows (x64)**.
 
 Download the latest release (**v0.2.1**) from **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**.
 
@@ -108,13 +108,40 @@ xattr -cr /Applications/ai-transkrypt.app
 
 > ℹ️ Because the release binary is ad-hoc signed, removing the Gatekeeper quarantine attribute (`xattr -cr`) is required before the first launch. To capture system audio, grant **Screen & System Audio Recording** permission in *System Settings → Privacy & Security*.
 
+#### 🪟 Windows (x64)
+
+Tested on Windows 10 Pro 22H2 (x64) with an AMD Radeon RX 5500 XT. Windows 11 has not been tested yet.
+
+**What the package needs:**
+- **Windows 10 or Windows 11, 64-bit (x64).** Windows on ARM is not supported.
+- **A graphics card with a Vulkan driver. This is required.** The app loads `vulkan-1.dll`, which comes with the normal graphics driver from AMD, NVIDIA or Intel. Without it the app does not start. If the app does not open, update your graphics driver first. NVIDIA cards have not been tested yet.
+- **Microsoft Edge WebView2 Runtime.** Windows 11 and an up-to-date Windows 10 already have it. If it is missing, the installer downloads it, so the first installation needs an internet connection.
+- **About 170 MB of disk space** for the app, plus the Whisper models you download (for example `small` is 465 MB).
+
+**What the package does not need:**
+- **No administrator rights.** The app installs for the current user into `%LOCALAPPDATA%\ai-transkrypt`.
+- **No Visual C++ Redistributable.** The required Microsoft runtime files (`msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`) are installed next to the app.
+- **No CUDA, Python or extra audio drivers.**
+
+**Installation:**
+
+1. Download `ai-transkrypt_0.4.0_x64-setup.exe` from **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**.
+2. Run it. Windows shows **"Windows protected your PC"** (SmartScreen) because the installer is not code-signed. Click **More info**, then **Run anyway**.
+3. Start **ai-transkrypt** from the Start menu.
+
+To uninstall, use *Settings → Apps → Installed apps → ai-transkrypt*.
+
+> ℹ️ The **first transcription can take a few minutes**, because the graphics driver prepares the GPU code once. Later transcriptions are much faster.
+>
+> ℹ️ Recording **system audio** works with any output device. **Microphone recording** is available, but it has not been tested on Windows yet.
+
 Whisper models are downloaded through the built-in model manager into your user data directory (`models/` subfolder). Only the download needs an internet connection; after that, transcription runs fully offline.
 
 ### 🎙️ Usage
 
 1. Launch the app and download a Whisper model in the **model manager** (e.g. `small` or `large-v3-turbo`). You can switch or delete models at any time.
 2. Choose the recognition language: **Polish**, **English** or **Auto**.
-3. Either **open a file** (audio or video) or **record audio** with one click. On Linux, pick the source first: **system audio** or **microphone**.
+3. Either **open a file** (audio or video) or **record audio** with one click. On Linux and Windows, pick the source first: **system audio** or **microphone**.
 4. Start the transcription. You can cancel it at any time.
 5. Review the timestamped result and export it to **`.txt`**, **`.srt`**, **`.vtt`** or **`.pdf`**.
 
@@ -126,6 +153,7 @@ Whisper models are downloaded through the built-in model manager into your user 
 - **Rust** (stable toolchain via [rustup](https://rustup.rs): `cargo`, `rustc`)
 - **Linux dependencies:** `webkit2gtk-4.1`, `openssl`, `libappindicator-gtk3` / `libayatana-appindicator`, `librsvg`, `pipewire`, `cmake`, `clang`, `shaderc` / Vulkan headers
 - **macOS dependencies:** **Xcode Command Line Tools** (macOS 13.0+ SDK) and `cmake`
+- **Windows dependencies:** **Visual Studio 2022 Build Tools** with the *Desktop development with C++* workload (MSVC and Windows SDK), the Rust toolchain `stable-x86_64-pc-windows-msvc`, the **[Vulkan SDK](https://vulkan.lunarg.com/sdk/home)** (sets `VULKAN_SDK`), **CMake** and **LLVM** (set `LIBCLANG_PATH`, e.g. `C:\Program Files\LLVM\bin`)
 
 **Arch / CachyOS:**
 
@@ -145,13 +173,27 @@ npm run tauri dev
 
 `scripts/fetch-llama.sh` downloads the official llama.cpp release for your platform into `src-tauri/binaries/` and `src-tauri/resources/llama-libs/` (both git-ignored). It is required before `tauri dev` / `tauri build`.
 
+**Windows (PowerShell):**
+
+```powershell
+winget install Kitware.CMake LLVM.LLVM
+git clone https://github.com/hasz2k/AI-transkrypt.git
+cd AI-transkrypt
+$env:CARGO_TARGET_DIR = "C:\t"   # short path: MSVC fails on paths longer than about 260 characters
+npm install
+powershell -ExecutionPolicy Bypass -File scripts\fetch-llama.ps1
+npm run tauri dev
+```
+
+On Windows, `scripts/fetch-llama.ps1` also copies the Visual C++ runtime DLLs from your Visual Studio installation into `src-tauri/resources/vcruntime/` (git-ignored), so the installer can ship them.
+
 #### Production build
 
 ```bash
 npm run tauri build
 ```
 
-The packages are written to `src-tauri/target/release/bundle/`.
+The packages are written to `src-tauri/target/release/bundle/`. On Windows, with `CARGO_TARGET_DIR` set as above, the installer is in `C:\t\release\bundle\nsis\`.
 
 ### 🧰 Tech stack
 
@@ -160,8 +202,8 @@ The packages are written to `src-tauri/target/release/bundle/`.
 | Desktop shell | [Tauri v2](https://tauri.app) |
 | Frontend | React 19 |
 | Backend | Rust |
-| Speech recognition | [whisper-rs](https://github.com/tazz4843/whisper-rs) / [whisper.cpp](https://github.com/ggerganov/whisper.cpp) + Vulkan / CPU (Linux) / Metal (macOS) |
-| Audio capture | PipeWire `pw-record` + `pactl` (Linux) / `ScreenCaptureKit` (macOS) |
+| Speech recognition | [whisper-rs](https://github.com/tazz4843/whisper-rs) / [whisper.cpp](https://github.com/ggerganov/whisper.cpp) + Vulkan / CPU (Linux) / Metal (macOS) / Vulkan (Windows) |
+| Audio capture | PipeWire `pw-record` + `pactl` (Linux) / `ScreenCaptureKit` (macOS) / WASAPI via `cpal` (Windows) |
 
 ### 🗺️ Roadmap
 
@@ -183,7 +225,7 @@ AI Transkrypt follows an **Open Core** model: the core desktop app stays free an
 - [ ] **Phase 3 — v0.3.0+**
   - [ ] Offline AI post-processing (LFM3-Omni-2B / llama.cpp): meeting summaries, action items and punctuation cleanup, fully local
   - [ ] Speaker diarization
-  - [ ] Official Windows builds
+  - [ ] Official Windows builds *(in progress, v0.4.0)*
 
 ### 🐛 Reporting bugs
 
@@ -225,8 +267,8 @@ Większość narzędzi do transkrypcji wysyła nagrania na cudzy serwer. AI Tran
 | | |
 |---|---|
 | 🔒 **100% lokalnie** | Nagrania i wygenerowany tekst nigdy nie opuszczają Twojego komputera. |
-| ⚡ **Natywna akceleracja GPU** | Szybka transkrypcja przez **Vulkan** na Linuxie (AMD i Intel, z awaryjnym trybem CPU; NVIDIA powinna działać przez Vulkan, ale **nie była jeszcze testowana**) oraz **Metal** na macOS (Apple Silicon). |
-| 🎧 **Nagrywanie dźwięku systemowego i mikrofonu** | Nagrywanie prosto z wyjścia audio (spotkania online, przeglądarka, wykłady) jednym kliknięciem. **Linux:** wybór między dźwiękiem systemowym a mikrofonem przez PipeWire `pw-record` / `pactl`. **macOS:** natywne `ScreenCaptureKit` (macOS 13.0+, bez wirtualnych sterowników audio). |
+| ⚡ **Natywna akceleracja GPU** | Szybka transkrypcja przez **Vulkan** na Linuxie (AMD i Intel, z awaryjnym trybem CPU; NVIDIA powinna działać przez Vulkan, ale **nie była jeszcze testowana**) **Metal** na macOS (Apple Silicon) oraz **Vulkan** na Windows. |
+| 🎧 **Nagrywanie dźwięku systemowego i mikrofonu** | Nagrywanie prosto z wyjścia audio (spotkania online, przeglądarka, wykłady) jednym kliknięciem. **Linux:** wybór między dźwiękiem systemowym a mikrofonem przez PipeWire `pw-record` / `pactl`. **macOS:** natywne `ScreenCaptureKit` (macOS 13.0+, bez wirtualnych sterowników audio). **Windows:** WASAPI (dźwięk systemowy z dowolnego wyjścia albo mikrofon). |
 | 🧠 **Wbudowany menedżer modeli** | Pobieranie, przełączanie i usuwanie modeli Whisper GGML (`tiny`, `base`, `small`, `medium`, `large-v3-turbo`) bezpośrednio w aplikacji. |
 | 🎞️ **Wiele formatów** | `.wav` `.mp3` `.flac` `.ogg` `.m4a` `.mp4` `.mkv` `.webm`, dekodowanie i resampling do 16 kHz mono w czystym Ruście. |
 | ⏱️ **Znaczniki czasu i eksport wieloformatowy** | Podgląd transkrypcji ze znacznikami czasu i eksport do **TXT**, **SRT**, **VTT** lub **PDF** (z pełną obsługą polskich znaków). |
@@ -236,7 +278,7 @@ Większość narzędzi do transkrypcji wysyła nagrania na cudzy serwer. AI Tran
 
 ### 📦 Instalacja
 
-> Obecnie dostępne dla systemów **Linux** oraz **macOS (Apple Silicon)**. Wersja na Windows jest planowana w jednym z kolejnych wydań.
+> Dostępne dla systemów **Linux**, **macOS (Apple Silicon)** oraz, od wersji **v0.4.0**, **Windows (x64)**.
 
 Pobierz najnowsze wydanie (**v0.2.1**) z zakładki **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**.
 
@@ -292,13 +334,40 @@ xattr -cr /Applications/ai-transkrypt.app
 
 > ℹ️ Ponieważ paczka nie jest podpisana płatnym certyfikatem Apple Developer ID, przed pierwszym uruchomieniem należy zdjąć atrybut kwarantanny (`xattr -cr`). Aby nagrywać dźwięk systemowy, zezwól na dostęp w *Ustawienia systemowe → Prywatność i ochrona → Nagrywanie ekranu i dźwięku systemowego*.
 
+#### 🪟 Windows (x64)
+
+Testowane na Windows 10 Pro 22H2 (x64) z kartą AMD Radeon RX 5500 XT. Windows 11 nie był jeszcze testowany.
+
+**Czego wymaga paczka:**
+- **Windows 10 lub Windows 11, 64-bitowy (x64).** Windows na procesorach ARM nie jest obsługiwany.
+- **Karta graficzna ze sterownikiem Vulkan. To wymóg obowiązkowy.** Aplikacja wczytuje plik `vulkan-1.dll`, który instaluje się razem ze zwykłym sterownikiem karty od AMD, NVIDII lub Intela. Bez niego aplikacja się nie uruchomi. Jeśli aplikacja się nie otwiera, najpierw zaktualizuj sterownik karty graficznej. Karty NVIDIA nie były jeszcze testowane.
+- **Microsoft Edge WebView2 Runtime.** Windows 11 i zaktualizowany Windows 10 mają go już w systemie. Jeśli go brakuje, instalator sam go pobierze, więc przy pierwszej instalacji potrzebny jest internet.
+- **Około 170 MB miejsca na dysku** na aplikację oraz miejsce na pobrane modele Whisper (np. `small` zajmuje 465 MB).
+
+**Czego paczka nie wymaga:**
+- **Uprawnień administratora.** Aplikacja instaluje się dla bieżącego użytkownika w `%LOCALAPPDATA%\ai-transkrypt`.
+- **Pakietu Visual C++ Redistributable.** Potrzebne pliki Microsoftu (`msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`) instalują się razem z aplikacją.
+- **CUDA, Pythona ani dodatkowych sterowników audio.**
+
+**Instalacja:**
+
+1. Pobierz plik `ai-transkrypt_0.4.0_x64-setup.exe` z zakładki **[Releases](https://github.com/hasz2k/AI-transkrypt/releases)**.
+2. Uruchom go. Windows pokaże komunikat **„System Windows ochronił ten komputer”** (SmartScreen), bo instalator nie jest podpisany certyfikatem. Kliknij **Więcej informacji**, a potem **Uruchom mimo to**.
+3. Uruchom **ai-transkrypt** z menu Start.
+
+Odinstalowanie: *Ustawienia → Aplikacje → Zainstalowane aplikacje → ai-transkrypt*.
+
+> ℹ️ **Pierwsza transkrypcja może potrwać kilka minut**, bo sterownik karty graficznej jednorazowo przygotowuje kod dla GPU. Kolejne transkrypcje są dużo szybsze.
+>
+> ℹ️ Nagrywanie **dźwięku systemowego** działa z każdym urządzeniem wyjściowym. **Nagrywanie z mikrofonu** jest dostępne, ale nie było jeszcze testowane na Windows.
+
 Modele Whisper pobierasz przez wbudowany menedżer modeli do katalogu danych użytkownika (podfolder `models/`). Internet jest potrzebny tylko do pobrania modelu. Potem transkrypcja działa w pełni offline.
 
 ### 🎙️ Jak używać
 
 1. Uruchom aplikację i pobierz model Whisper w **menedżerze modeli** (np. `small` lub `large-v3-turbo`). Modele możesz w każdej chwili przełączać lub usuwać.
 2. Wybierz język rozpoznawania: **polski**, **angielski** lub **automatyczny**.
-3. **Otwórz plik** (audio lub wideo) albo **nagraj dźwięk** jednym kliknięciem. Na Linuxie najpierw wybierz źródło: **dźwięk systemowy** lub **mikrofon**.
+3. **Otwórz plik** (audio lub wideo) albo **nagraj dźwięk** jednym kliknięciem. Na Linuxie i Windows najpierw wybierz źródło: **dźwięk systemowy** lub **mikrofon**.
 4. Uruchom transkrypcję. W każdej chwili możesz ją anulować.
 5. Przejrzyj wynik ze znacznikami czasu i wyeksportuj go do **`.txt`**, **`.srt`**, **`.vtt`** lub **`.pdf`**.
 
@@ -310,6 +379,7 @@ Modele Whisper pobierasz przez wbudowany menedżer modeli do katalogu danych uż
 - **Rust** (stabilny toolchain przez [rustup](https://rustup.rs): `cargo`, `rustc`)
 - **Zależności systemowe Linux:** `webkit2gtk-4.1`, `openssl`, `libappindicator-gtk3` / `libayatana-appindicator`, `librsvg`, `pipewire`, `cmake`, `clang`, `shaderc` / nagłówki Vulkan
 - **Zależności systemowe macOS:** **Xcode Command Line Tools** (SDK macOS 13.0+) oraz `cmake`
+- **Zależności systemowe Windows:** **Visual Studio 2022 Build Tools** z pakietem *Programowanie aplikacji klasycznych w języku C++* (MSVC i Windows SDK), toolchain Rusta `stable-x86_64-pc-windows-msvc`, **[Vulkan SDK](https://vulkan.lunarg.com/sdk/home)** (ustawia `VULKAN_SDK`), **CMake** oraz **LLVM** (ustaw `LIBCLANG_PATH`, np. `C:\Program Files\LLVM\bin`)
 
 **Arch / CachyOS:**
 
@@ -329,13 +399,27 @@ npm run tauri dev
 
 `scripts/fetch-llama.sh` pobiera oficjalne wydanie llama.cpp dla Twojej platformy do `src-tauri/binaries/` i `src-tauri/resources/llama-libs/` (oba katalogi są w `.gitignore`). Trzeba go uruchomić przed `tauri dev` / `tauri build`.
 
+**Windows (PowerShell):**
+
+```powershell
+winget install Kitware.CMake LLVM.LLVM
+git clone https://github.com/hasz2k/AI-transkrypt.git
+cd AI-transkrypt
+$env:CARGO_TARGET_DIR = "C:\t"   # krótka ścieżka: MSVC nie radzi sobie ze ścieżkami dłuższymi niż ok. 260 znaków
+npm install
+powershell -ExecutionPolicy Bypass -File scripts\fetch-llama.ps1
+npm run tauri dev
+```
+
+Na Windows `scripts/fetch-llama.ps1` kopiuje też biblioteki Visual C++ z Twojej instalacji Visual Studio do `src-tauri/resources/vcruntime/` (katalog w `.gitignore`), żeby instalator mógł je dołączyć.
+
 #### Budowanie paczki produkcyjnej
 
 ```bash
 npm run tauri build
 ```
 
-Gotowe paczki trafiają do `src-tauri/target/release/bundle/`.
+Gotowe paczki trafiają do `src-tauri/target/release/bundle/`. Na Windows, przy ustawionym jak wyżej `CARGO_TARGET_DIR`, instalator jest w `C:\t\release\bundle\nsis\`.
 
 ### 🧰 Technologie
 
@@ -344,8 +428,8 @@ Gotowe paczki trafiają do `src-tauri/target/release/bundle/`.
 | Aplikacja desktopowa | [Tauri v2](https://tauri.app) |
 | Frontend | React 19 |
 | Backend | Rust |
-| Rozpoznawanie mowy | [whisper-rs](https://github.com/tazz4843/whisper-rs) / [whisper.cpp](https://github.com/ggerganov/whisper.cpp) + Vulkan / CPU (Linux) / Metal (macOS) |
-| Przechwytywanie dźwięku | PipeWire `pw-record` + `pactl` (Linux) / `ScreenCaptureKit` (macOS) |
+| Rozpoznawanie mowy | [whisper-rs](https://github.com/tazz4843/whisper-rs) / [whisper.cpp](https://github.com/ggerganov/whisper.cpp) + Vulkan / CPU (Linux) / Metal (macOS) / Vulkan (Windows) |
+| Przechwytywanie dźwięku | PipeWire `pw-record` + `pactl` (Linux) / `ScreenCaptureKit` (macOS) / WASAPI przez `cpal` (Windows) |
 
 ### 🗺️ Plan rozwoju
 
@@ -367,7 +451,7 @@ Projekt rozwijany jest w modelu **Open Core**: podstawowa wersja desktopowa pozo
 - [ ] **Faza 3 — v0.3.0+**
   - [ ] Post-processing AI offline (LFM3-Omni-2B / llama.cpp): streszczenia spotkań, listy zadań i korekta interpunkcji, w pełni lokalnie
   - [ ] Rozpoznawanie mówców (diaryzacja)
-  - [ ] Oficjalne wydania na Windows
+  - [ ] Oficjalne wydania na Windows *(w trakcie, v0.4.0)*
 
 ### 🐛 Zgłaszanie błędów
 
