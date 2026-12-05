@@ -1,6 +1,6 @@
 # Windows: co jest potrzebne
 
-Stan: kod przygotowany na Linuksie, **jeszcze nieuruchomiony na Windowsie**.
+Stan (2026-12-05): aplikacja działa na Windows 10 Pro 22H2 z kartą RX 5500 XT. Instalator `ai-transkrypt_0.4.0_x64-setup.exe` jest zbudowany.
 
 ## Programy
 | Program | Po co | Instalacja |
@@ -31,11 +31,13 @@ npm run tauri dev
 ```
 
 ## Do zrobienia na Windowsie
-- [ ] Aplikacja się buduje i otwiera.
-- [ ] Pobieranie modelu Whisper i transkrypcja na GPU.
-- [ ] Asystent AI: llama-server startuje i widzi kartę (Raport diagnostyczny).
-- [ ] Instalator NSIS: `npm run tauri build`, potem test zainstalowanej wersji.
-- [ ] Nagrywanie: `capture_windows.rs` (WASAPI loopback). Na razie przycisk jest ukryty.
-- [ ] Pamięć RAM i VRAM w `system.rs`. Na razie „nieznana”.
-- [ ] GPU i dźwięk w `diagnostics.rs`. Na razie „n/d”.
-- [ ] Instalator bez podpisu pokaże ostrzeżenie SmartScreen.
+- [x] Aplikacja się buduje i otwiera.
+- [x] Pobieranie modelu Whisper i transkrypcja na GPU (pierwsza trwa kilka minut, bo sterownik przygotowuje shadery).
+- [x] Asystent AI: llama-server startuje i działa.
+- [x] Instalator NSIS: `npm run tauri build`, razem z bibliotekami Visual C++.
+- [x] Nagrywanie dźwięku systemowego: `capture_windows.rs` (WASAPI).
+- [ ] Nagrywanie z mikrofonu: kod jest, brak testu.
+- [x] Pamięć RAM i VRAM w `system.rs`.
+- [x] System, sesja, GPU i dźwięk w `diagnostics.rs`.
+- [ ] Windows 11: brak testu.
+- Instalator bez podpisu pokazuje ostrzeżenie SmartScreen (opisane w README).

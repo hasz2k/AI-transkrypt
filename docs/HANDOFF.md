@@ -2,15 +2,18 @@
 
 Przeczytaj to na początku sesji, zaktualizuj na końcu.
 
-## Etap: Linux
-Zrobione: gałąź, wersja 0.4.0, końce linii, zaślepka nagrywania, DLL llama.cpp,
-skrypt `fetch-llama.ps1`, sprawdzanie na GitHubie dla trzech systemów.
+## Etap: paczki do wydania
+Zrobione: gałąź, wersja 0.4.0, końce linii, DLL llama.cpp, skrypt `fetch-llama.ps1`,
+sprawdzanie na GitHubie dla trzech systemów, port na Windows (nagrywanie WASAPI,
+RAM/VRAM, diagnostyka, biblioteki Visual C++), README zaktualizowane do 0.4.0.
 
 ## Dalej
 1. Linux: test użytkownika 2026-12-03: wszystko działa. Zostały nowe funkcje 0.4.0.
 2. macOS: test użytkownika 2026-12-03: nagrywanie dźwięku, transkrypcja z plików i asystent AI (np. streszczenia) działają.
-3. Windows: lista w `docs/WINDOWS.md`.
+3. Windows: działa, instalator zbudowany 2026-12-05. Otwarte punkty w `docs/WINDOWS.md`.
+4. Wydanie v0.4.0: wszystkie paczki naraz (Linux: deb, rpm, AppImage, tar.gz; macOS: dmg;
+   Windows: setup.exe) oraz `ai-transkrypt-0.4.0-src.tar.gz` z tagu.
 
 ## Znane problemy
 - Windows: za długa ścieżka naprawiona przez `CARGO_TARGET_DIR=C:\t`; test na GitHubie przeszedł (5b96749).
-- Aplikacja nie była jeszcze uruchamiana na Windowsie.
+- Windows: mikrofon i Windows 11 nie były jeszcze testowane.
