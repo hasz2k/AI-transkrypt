@@ -6,12 +6,18 @@ Plan i lista kroków: `docs/PLAN.md`. Jak pracować na trzech systemach: `docs/W
 ## Gdzie jesteśmy (2026-12-05)
 - v0.4.0 wydane (tag `v0.4.0`, `main`). Gałąź `feat/v0.4.0` usunięta.
 - Gałąź robocza: `feat/v0.4.5`, utworzona z `main`.
-- Etap: start. Żaden krok z `docs/PLAN.md` nie jest jeszcze zaczęty.
+- Etap: krok 1 (znaczniki czasu słów), Linux 🔨.
+  - Zrobione 2026-12-05: `TranscriptSegment.words` (`TranscriptWord`: start_ms, end_ms, text, p) w `transcribe.rs`,
+    składanie tokenów w słowa (`group_words`, bajty łączone przed UTF-8) i `collect_segments`.
+  - Napisy SRT/VTT: segmenty dłuższe niż 84 znaki są dzielone według czasów słów (`subtitle_cues` w `export.rs`).
+  - Testy: `cargo test` 36 OK. Test na prawdziwym modelu (`small`, polskie nagranie) jest oznaczony `#[ignore]`:
+    `AI_TRANSKRYPT_TEST_MODEL=<ggml-small.bin> AI_TRANSKRYPT_TEST_WAV=<plik.wav> cargo test real_model -- --ignored --nocapture`
+  - Zostało na Linuxie: test w `npm run tauri dev` (transkrypcja, eksport SRT/VTT długiego nagrania), potem ✅ w `docs/PLAN.md`.
 
 ## Stan systemów
 | System | Co teraz |
 |---|---|
-| Linux | zaczyna krok 1 (znaczniki czasu słów) |
+| Linux | krok 1: test w aplikacji, potem krok 2 (słownik nazw) |
 | macOS | nic do zrobienia. Czeka, aż Linux oznaczy kroki jako ✅ w `docs/PLAN.md` |
 | Windows | nic do zrobienia. Czeka jak macOS. Zaległe: test mikrofonu i Windows 11 (`docs/WINDOWS.md`) |
 

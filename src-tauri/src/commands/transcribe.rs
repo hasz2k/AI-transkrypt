@@ -7,11 +7,20 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
 
 #[derive(Clone, serde::Serialize)]
 pub struct ProgressPayload {
     pub percent: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TranscriptWord {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    /// Średnie prawdopodobieństwo tokenów słowa (0–1).
+    pub p: f32,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -19,6 +28,61 @@ pub struct TranscriptSegment {
     pub start_ms: u64,
     pub end_ms: u64,
     pub text: String,
+    /// Słowa ze znacznikami czasu. Puste, gdy whisper ich nie podał.
+    #[serde(default)]
+    pub words: Vec<TranscriptWord>,
+}
+
+/// Token tekstowy whispera: surowe bajty, czasy w milisekundach, prawdopodobieństwo.
+pub(crate) struct RawToken<'a> {
+    pub bytes: &'a [u8],
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub p: f32,
+}
+
+/// Składa tokeny w słowa. Nowe słowo zaczyna token z wiodącą spacją.
+/// Bajty łączymy przed dekodowaniem UTF-8, bo whisper potrafi podzielić
+/// jedną literę (np. „ą”) na dwa tokeny. Czasy są przycinane do segmentu
+/// i nie cofają się.
+pub(crate) fn group_words(tokens: &[RawToken], seg_start: u64, seg_end: u64) -> Vec<TranscriptWord> {
+    struct Acc {
+        bytes: Vec<u8>,
+        start: u64,
+        end: u64,
+        p_sum: f32,
+        n: u32,
+    }
+    let mut accs: Vec<Acc> = Vec::new();
+    for t in tokens {
+        if t.bytes.is_empty() {
+            continue;
+        }
+        let starts_word = t.bytes[0] == b' ' || accs.is_empty();
+        if starts_word {
+            accs.push(Acc { bytes: Vec::new(), start: t.start_ms, end: t.end_ms, p_sum: 0.0, n: 0 });
+        }
+        let a = accs.last_mut().unwrap();
+        a.bytes.extend_from_slice(t.bytes);
+        a.end = a.end.max(t.end_ms);
+        a.p_sum += t.p;
+        a.n += 1;
+    }
+
+    let seg_end = seg_end.max(seg_start);
+    let mut words = Vec::with_capacity(accs.len());
+    let mut last_start = seg_start;
+    for a in accs {
+        let text = String::from_utf8_lossy(&a.bytes).trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        let start = a.start.clamp(last_start, seg_end);
+        let end = a.end.clamp(start, seg_end);
+        last_start = start;
+        words.push(TranscriptWord { start_ms: start, end_ms: end, text, p: a.p_sum / a.n as f32 });
+    }
+    words
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -129,6 +193,8 @@ async fn transcribe_inner(
         params.set_print_timestamps(false);
         params.set_n_threads(num_cpus());
         params.set_translate(false);
+        // Znaczniki czasu dla pojedynczych tokenów, z których składamy słowa.
+        params.set_token_timestamps(true);
 
         // Callback progresu
         let app_for_cb = app_clone2.clone();
@@ -158,27 +224,7 @@ async fn transcribe_inner(
 
         full_res.map_err(|e| anyhow!("Błąd transkrypcji: {e}"))?;
 
-        let mut full_text = String::new();
-        let mut segments = Vec::new();
-
-        for seg in state.as_iter() {
-            if let Ok(raw) = seg.to_str() {
-                let cleaned = raw.trim().to_string();
-                if !cleaned.is_empty() {
-                    let start_ms = (seg.start_timestamp().max(0) as u64) * 10;
-                    let end_ms = (seg.end_timestamp().max(0) as u64) * 10;
-                    if !full_text.is_empty() {
-                        full_text.push(' ');
-                    }
-                    full_text.push_str(&cleaned);
-                    segments.push(TranscriptSegment {
-                        start_ms,
-                        end_ms,
-                        text: cleaned,
-                    });
-                }
-            }
-        }
+        let (full_text, segments) = collect_segments(&ctx, &state);
 
         let _ = app_clone2.emit(
             "transcription-progress",
@@ -196,8 +242,148 @@ async fn transcribe_inner(
     Ok(result)
 }
 
+/// Zbiera tekst i segmenty (ze słowami) z zakończonego przebiegu whispera.
+fn collect_segments(ctx: &WhisperContext, state: &WhisperState) -> (String, Vec<TranscriptSegment>) {
+    let mut full_text = String::new();
+    let mut segments = Vec::new();
+    // Tokeny o id >= token_eot to tokeny specjalne (początek, koniec, znaczniki czasu).
+    let token_eot = ctx.token_eot();
+
+    for seg in state.as_iter() {
+        if let Ok(raw) = seg.to_str() {
+            let cleaned = raw.trim().to_string();
+            if !cleaned.is_empty() {
+                let start_ms = (seg.start_timestamp().max(0) as u64) * 10;
+                let end_ms = (seg.end_timestamp().max(0) as u64) * 10;
+
+                let mut raw_tokens = Vec::new();
+                for i in 0..seg.n_tokens() {
+                    let Some(tok) = seg.get_token(i) else { continue };
+                    if tok.token_id() >= token_eot {
+                        continue;
+                    }
+                    let Ok(bytes) = tok.to_bytes() else { continue };
+                    let data = tok.token_data();
+                    raw_tokens.push(RawToken {
+                        bytes,
+                        start_ms: (data.t0.max(0) as u64) * 10,
+                        end_ms: (data.t1.max(0) as u64) * 10,
+                        p: data.p,
+                    });
+                }
+                let words = group_words(&raw_tokens, start_ms, end_ms);
+
+                if !full_text.is_empty() {
+                    full_text.push(' ');
+                }
+                full_text.push_str(&cleaned);
+                segments.push(TranscriptSegment {
+                    start_ms,
+                    end_ms,
+                    text: cleaned,
+                    words,
+                });
+            }
+        }
+    }
+    (full_text, segments)
+}
+
 fn num_cpus() -> i32 {
     std::thread::available_parallelism()
     .map(|n| n.get() as i32)
     .unwrap_or(4)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tok(text: &'static [u8], start_ms: u64, end_ms: u64) -> RawToken<'static> {
+        RawToken { bytes: text, start_ms, end_ms, p: 0.5 }
+    }
+
+    #[test]
+    fn groups_tokens_into_words_by_leading_space() {
+        let t = [tok(b" Dzie", 0, 200), tok(b"\xc5\x84", 200, 300), tok(b" dobry", 300, 700), tok(b".", 700, 750)];
+        let w = group_words(&t, 0, 1000);
+        let texts: Vec<_> = w.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(texts, ["Dzień", "dobry."]);
+        assert_eq!((w[0].start_ms, w[0].end_ms), (0, 300));
+        assert_eq!((w[1].start_ms, w[1].end_ms), (300, 750));
+    }
+
+    #[test]
+    fn joins_a_letter_split_across_two_tokens() {
+        // „ą” = C4 85, rozdzielone na dwa tokeny.
+        let t = [tok(b" w\xc4", 0, 100), tok(b"\x85s", 100, 200)];
+        let w = group_words(&t, 0, 200);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].text, "wąs");
+    }
+
+    #[test]
+    fn first_token_without_space_still_starts_a_word() {
+        let w = group_words(&[tok(b"Hello", 0, 100), tok(b" world", 100, 200)], 0, 200);
+        assert_eq!(w.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Hello", "world"]);
+    }
+
+    #[test]
+    fn clamps_times_to_segment_and_keeps_them_ordered() {
+        let t = [tok(b" a", 900, 2000), tok(b" b", 500, 600), tok(b" c", 1200, 1300)];
+        let w = group_words(&t, 1000, 1500);
+        for x in &w {
+            assert!(x.start_ms >= 1000 && x.end_ms <= 1500 && x.start_ms <= x.end_ms, "{x:?}");
+        }
+        assert!(w.windows(2).all(|p| p[0].start_ms <= p[1].start_ms));
+    }
+
+    #[test]
+    fn skips_empty_and_whitespace_only_tokens() {
+        let w = group_words(&[tok(b"", 0, 0), tok(b" ", 0, 10), tok(b" ok", 10, 20)], 0, 20);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].text, "ok");
+    }
+
+    #[test]
+    fn empty_input_gives_no_words() {
+        assert!(group_words(&[], 0, 100).is_empty());
+    }
+
+    #[test]
+    fn segment_without_words_deserializes() {
+        let s: TranscriptSegment = serde_json::from_str(r#"{"start_ms":0,"end_ms":10,"text":"x"}"#).unwrap();
+        assert!(s.words.is_empty());
+    }
+
+    /// Prawdziwy model i nagranie. Uruchom: AI_TRANSKRYPT_TEST_MODEL=... AI_TRANSKRYPT_TEST_WAV=... cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn real_model_gives_word_timestamps() {
+        let model = std::env::var("AI_TRANSKRYPT_TEST_MODEL").expect("AI_TRANSKRYPT_TEST_MODEL");
+        let wav = std::env::var("AI_TRANSKRYPT_TEST_WAV").expect("AI_TRANSKRYPT_TEST_WAV");
+        let audio = decode_to_16k_mono(std::path::Path::new(&wav)).unwrap();
+        let audio = &audio[..audio.len().min(16_000 * 30)];
+        let ctx = WhisperContext::new_with_params(&model, WhisperContextParameters::default()).unwrap();
+        let mut state = ctx.create_state().unwrap();
+        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        params.set_language(Some("pl"));
+        params.set_token_timestamps(true);
+        state.full(params, audio).unwrap();
+        let (text, segments) = collect_segments(&ctx, &state);
+        for s in &segments {
+            eprintln!("[{}-{}] {}", s.start_ms, s.end_ms, s.text);
+            for w in &s.words {
+                eprintln!("    {:>6}-{:<6} {:.2} {}", w.start_ms, w.end_ms, w.p, w.text);
+            }
+        }
+        assert!(!text.is_empty());
+        for s in &segments {
+            assert!(!s.words.is_empty(), "segment bez słów: {}", s.text);
+            let joined = s.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+            assert_eq!(joined.split_whitespace().collect::<Vec<_>>(), s.text.split_whitespace().collect::<Vec<_>>());
+            assert!(s.words.iter().all(|w| w.start_ms >= s.start_ms && w.end_ms <= s.end_ms));
+            assert!(!joined.contains('\u{FFFD}'), "zepsute znaki: {joined}");
+        }
+    }
 }

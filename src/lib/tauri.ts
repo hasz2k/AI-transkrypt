@@ -56,10 +56,20 @@ export async function listOllamaModels(): Promise<OllamaModelInfo[]> {
   return invoke<OllamaModelInfo[]>("list_ollama_models");
 }
 
+export type TranscriptWord = {
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  /** Średnie prawdopodobieństwo tokenów słowa (0–1). */
+  p: number;
+};
+
 export type TranscriptSegment = {
   start_ms: number;
   end_ms: number;
   text: string;
+  /** Słowa ze znacznikami czasu; puste, gdy whisper ich nie podał. */
+  words: TranscriptWord[];
 };
 
 export type TranscriptionResult = {
